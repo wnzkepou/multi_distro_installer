@@ -18,6 +18,7 @@ Designed for developers who frequently hop across Linux distributions (Fedora, D
 - Desktop Software Stores: Selects GNOME Software or Plasma Discover per desktop, with Flatpak/Snap backends where packaged. Fedora's GNOME Software build includes Flatpak support but does not package its Snap plugin.
 - Debian ExtRepo: Installs Debian's curated external repository manager on both Debian desktop variants; existing Debian systems can install it from maintenance.
 - Alpine Network: Configures `eth0` for DHCP and enables OpenRC networking at boot so installed Alpine systems have network connectivity.
+- Zsh, Zinit & Starship: Installs and configures a fast Zsh setup for the developer account on Fedora, Debian, and Alpine, with setup steps for macOS and MSYS2.
 - Alpine Community Repository: Enables the Community repository before package installation for both Alpine variants.
 - Alpine XFCE: Installs X.Org, LightDM's OpenRC service, `elogind`, and D-Bus; enables the services LightDM needs to start a graphical session.
 - Alpine Kernel Updates: Installs `kernel-hooks` and signs updated LTS kernels with the enrolled MOK; the maintenance helper can repair an unsigned kernel after `setup-alpine`.
@@ -92,6 +93,36 @@ sudo ./multi_distro_installer.py
 4. Downloads: Reuses cached files and fetches missing files automatically, with no source-selection prompt.
 5. Unified Developer User: Enforces `UID 1000` / `GID 1000` across all distros and sets user, root, and MOK enrollment passwords.
 
+### Zsh, Zinit & Starship
+
+Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the developer account's login shell to Zsh. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
+
+The installer copies the portable [`config/zsh/.zshrc`](./config/zsh/.zshrc) and [`config/zsh/starship.toml`](./config/zsh/starship.toml) into the developer account. Zinit manages syntax highlighting, completions, and autosuggestions; it and its plugins are downloaded the first time Zsh starts, so the first interactive shell needs network access.
+
+For Windows MSYS2, use the UCRT64 terminal:
+
+```bash
+pacman -Syu
+pacman -S --noconfirm zsh git curl mingw-w64-ucrt-x86_64-starship
+cp config/zsh/.zshrc ~/.zshrc
+mkdir -p ~/.config
+cp config/zsh/starship.toml ~/.config/starship.toml
+```
+
+Set the MSYS2 shortcut target to end with `-shell zsh` to launch Zsh by default. Alternatively, add `exec zsh` to `~/.bashrc`.
+
+On macOS, install the packages and copy the same portable config:
+
+```bash
+brew install zsh git starship
+cp config/zsh/.zshrc ~/.zshrc
+mkdir -p ~/.config
+cp config/zsh/starship.toml ~/.config/starship.toml
+chsh -s "$(command -v zsh)"
+```
+
+Log out and back in for the macOS login-shell change to take effect.
+
 ### 2. First-Boot Secure Boot MOK Enrollment
 
 1. Reboot into your target drive.
@@ -146,6 +177,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request 
 ├── .github/workflows/ci.yml    # Dual-arch CI matrix (Ruff lint/format, Mypy typecheck, contract tests)
 ├── .gitignore                  # Protects MOK private keys, caches, ISOs, VM images, and bytecode
 ├── multiboot_common.py         # Shared architecture, command, and download configuration
+├── config/zsh/                 # Portable Zsh and Starship configuration
 ├── multi_distro_installer.py   # Preflight, GPT/Btrfs setup, chroot bootstrap, Snapper & Secure Boot
 ├── multiboot_maint.py          # Interactive pool inspector, Snapper rollback, rEFInd sync & single-OS add
 ├── win11_vm.py                 # Dual-arch Windows 11 KVM guest provisioner & cross-distro VM registrar

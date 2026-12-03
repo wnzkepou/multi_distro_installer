@@ -1005,6 +1005,24 @@ def configure_snapper_baseline(target: Path, p_btrfs: str, distro: DistroConfig,
         )
 
 
+def configure_user_zsh(target: Path, username: str, uid: int, gid: int):
+    chroot_run(target, ["usermod", "--shell", "/bin/zsh", username])
+    home = target / "home" / username
+    home.mkdir(parents=True, exist_ok=True)
+    config_dir = Path(__file__).resolve().parent / "config" / "zsh"
+    zshrc = home / ".zshrc"
+    shutil.copyfile(config_dir / ".zshrc", zshrc)
+    starship_config_dir = home / ".config"
+    starship_config_dir.mkdir(parents=True, exist_ok=True)
+    starship_config = starship_config_dir / "starship.toml"
+    shutil.copyfile(config_dir / "starship.toml", starship_config)
+    for path in (zshrc, starship_config_dir, starship_config):
+        os.chown(path, uid, gid)
+    zshrc.chmod(0o644)
+    starship_config_dir.chmod(0o755)
+    starship_config.chmod(0o644)
+
+
 def sign_alpine_kernel(kernel: Path, key: Path, cert: Path):
     signed_kernel = kernel.with_name(f"{kernel.name}.signed")
     try:
@@ -1304,6 +1322,8 @@ def configure_post_chroot(
                 chroot_run(target, ["usermod", "-aG", "seat", uname], check=False)
                 chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
 
+        configure_user_zsh(target, uname, int(uid), int(gid))
+
     projects_dir = target / "srv" / "projects"
     projects_dir.mkdir(parents=True, exist_ok=True)
     os.chown(projects_dir, int(uid), int(gid))
@@ -1420,6 +1440,7 @@ def bootstrap_distro(
             "install", "@core", "@virtualization", arch["fedora_efi_pkg"], "swtpm", "swtpm-tools",
             FLATPAK_PACKAGE, SNAPD_PACKAGE, "kernel", "btrfs-progs", "snapper", "libdnf5-plugin-actions",
             "sudo", "akmods", "kmodtool", "openssl", "mokutil",
+            "zsh", "git", "curl", "starship", "util-linux-user",
             f"shim-{sfx}", f"grub2-efi-{sfx}", distro["desktop"],
             *distro.get("software_center_packages", []),
         ] + distro.get("initial_packages", []) + rpmfusion_release_packages + cache_arg
@@ -1457,7 +1478,7 @@ def bootstrap_distro(
                     arch["debian_efi_pkg"], "swtpm", "swtpm-tools", "virt-manager", FLATPAK_PACKAGE,
                     "dkms", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
-                    "mokutil", "sbsigntool", distro["desktop"],
+                    "mokutil", "sbsigntool", "zsh", "git", "curl", "starship", distro["desktop"],
                     *distro.get("software_center_packages", []),
                     *distro.get("initial_packages", []),
                 ],
@@ -1484,7 +1505,8 @@ def bootstrap_distro(
                     "alpine-base", "linux-lts", "kernel-hooks", "btrfs-progs", "openrc",
                     arch["qemu_system"], "qemu-img", "libvirt-daemon", "libvirt-client",
                     arch["alpine_efi_pkg"], "swtpm", "virt-install",
-                    "kbd", "eudev", "libinput", "xf86-input-libinput", FLATPAK_PACKAGE,
+                    "kbd", "eudev", "libinput", "xf86-input-libinput",
+                    "zsh", "git", "curl", "ncurses", "starship", FLATPAK_PACKAGE,
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),
                 ],
