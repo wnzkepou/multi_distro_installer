@@ -1382,6 +1382,54 @@ def configure_snapd(target: Path):
         snap_link.symlink_to(SNAP_CLASSIC_PATH)
 
 
+def enable_debian_mozilla_repository(target: Path):
+    chroot_run(target, ["apt-get", "update"])
+    chroot_run(
+        target,
+        ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", EXTREPO_PACKAGE],
+    )
+    configure_extrepo_policies(target)
+    chroot_run(target, ["extrepo", "enable", "mozilla"])
+    chroot_run(target, ["apt-get", "update"])
+
+
+def configure_extrepo_policies(target: Path):
+    config_path = target / "etc" / "extrepo" / "config.yaml"
+    if not config_path.is_file():
+        raise FileNotFoundError(f"ExtRepo configuration not found: {config_path}")
+
+    lines = config_path.read_text(encoding="utf-8").splitlines()
+    policy_index = next(
+        (index for index, line in enumerate(lines) if line.strip() == "enabled_policies:"),
+        None,
+    )
+    if policy_index is None:
+        lines.extend(["", "enabled_policies:"])
+        policy_index = len(lines) - 1
+
+    end_index = policy_index + 1
+    while end_index < len(lines):
+        line = lines[end_index]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or line.lstrip().startswith("- "):
+            end_index += 1
+        else:
+            break
+    lines[policy_index + 1:end_index] = ["- main", "- contrib", "- non-free"]
+    config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def replace_debian_firefox_esr(target: Path):
+    chroot_run(
+        target,
+        ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "firefox"],
+    )
+    chroot_run(
+        target,
+        ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "purge", "-y", "firefox-esr"],
+    )
+
+
 def bootstrap_distro(
     p_efi: str,
     p_boot: str,
@@ -1467,22 +1515,23 @@ def bootstrap_distro(
                 (apt_lists, target / "var" / "lib" / "apt" / "lists"),
             ],
         ):
-            chroot_run(target, ["apt-get", "update"])
+            enable_debian_mozilla_repository(target)
             chroot_run(
                 target,
                 [
                     "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
                     f"linux-image-{arch['debian_arch']}", "btrfs-progs", "snapper", SNAPD_PACKAGE,
-                    EXTREPO_PACKAGE, "sudo",
+                    "sudo",
                     arch["debian_qemu_pkg"], "libvirt-daemon-system", "libvirt-clients",
                     arch["debian_efi_pkg"], "swtpm", "swtpm-tools", "virt-manager", FLATPAK_PACKAGE,
                     "dkms", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
-                    "mokutil", "sbsigntool", "zsh", "git", "curl", "starship", distro["desktop"],
+                    "mokutil", "sbsigntool", "zsh", "git", "curl", "starship", "firefox", distro["desktop"],
                     *distro.get("software_center_packages", []),
                     *distro.get("initial_packages", []),
                 ],
             )
+            replace_debian_firefox_esr(target)
     elif distro["type"] == "alpine":
         a_arch = arch["alpine_arch"]
         alpine_cache = package_cache_root / f"alpine_{a_arch}"

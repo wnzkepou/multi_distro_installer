@@ -448,7 +448,7 @@ def install_desktop_store_integrations():
         print(f"Desktop stores configured for {os_id}.")
 
 
-def install_extrepo_for_debian():
+def install_firefox_from_extrepo_for_debian():
     distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
     debian_roots = [
         (os_id, POOL_MNT / os_id / "@")
@@ -460,17 +460,11 @@ def install_extrepo_for_debian():
         return
 
     for os_id, root_dir in debian_roots:
-        print(f"Installing extrepo for {os_id}...")
+        print(f"Replacing Firefox ESR with ExtRepo Firefox for {os_id}...")
         with installer.chroot_env(root_dir, mount_run=False, mount_efivars=False):
-            installer.chroot_run(root_dir, ["apt-get", "update"])
-            installer.chroot_run(
-                root_dir,
-                [
-                    "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
-                    installer.EXTREPO_PACKAGE,
-                ],
-            )
-        print(f"extrepo installed for {os_id}.")
+            installer.enable_debian_mozilla_repository(root_dir)
+            installer.replace_debian_firefox_esr(root_dir)
+        print(f"ExtRepo Firefox configured for {os_id}.")
 
 
 def main():
@@ -490,7 +484,7 @@ def main():
             print("  [6] Enable Alpine Community repositories")
             print("  [7] Install / Enable Snap on Fedora and Debian")
             print("  [8] Install desktop store integrations & RPM Fusion AppStream data")
-            print("  [9] Install extrepo on Debian")
+            print("  [9] Replace Firefox ESR with ExtRepo Firefox on Debian")
             print("  [10] Exit")
 
             choice = input("Select action: ").strip()
@@ -511,7 +505,7 @@ def main():
             elif choice == "8":
                 install_desktop_store_integrations()
             elif choice == "9":
-                install_extrepo_for_debian()
+                install_firefox_from_extrepo_for_debian()
             elif choice == "10":
                 break
             else:
