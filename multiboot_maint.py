@@ -488,6 +488,27 @@ def enable_firefox_h264():
         print(f"Firefox H.264 codec support configured for {os_id}.")
 
 
+def setup_distrobox_for_installed_os(p_btrfs: str):
+    distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
+    targets = [
+        (os_id, POOL_MNT / os_id / "@", distro_by_id[os_id])
+        for os_id in list_installed_os_folders()
+        if os_id in distro_by_id
+    ]
+    if not targets:
+        print("No supported installed systems found.")
+        return
+
+    for os_id, root_dir, distro in targets:
+        print(f"Installing Distrobox support for {os_id}...")
+        with installer.chroot_env(root_dir, mount_run=False, mount_efivars=False):
+            installer.install_distrobox_packages(root_dir, distro["type"])
+        username = installer.initial_username_from_target(root_dir)
+        installer.configure_rootless_podman_subids(root_dir, username)
+        installer.configure_distrobox(root_dir, distro, p_btrfs)
+        print(f"Distrobox is configured for {os_id}.")
+
+
 def configure_europe_ntp():
     distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
     targets = [
@@ -576,7 +597,8 @@ def main():
             print("  [11] Configure x86 compatibility for this architecture")
             print("  [12] Verify Box64 binfmt support on this system")
             print("  [13] Enable Firefox H.264 playback on Fedora and Debian")
-            print("  [14] Exit")
+            print("  [14] Set up Distrobox across installed systems")
+            print("  [15] Exit")
 
             choice = input("Select action: ").strip()
             if choice == "1":
@@ -606,6 +628,8 @@ def main():
             elif choice == "13":
                 enable_firefox_h264()
             elif choice == "14":
+                setup_distrobox_for_installed_os(p_btrfs)
+            elif choice == "15":
                 break
             else:
                 print("Invalid choice.")

@@ -1240,6 +1240,93 @@ def generate_fstab(target_root: Path, p_efi: str, p_boot: str, p_btrfs: str, dis
     fstab_path.write_text("\n".join(lines) + "\n")
 
 
+def configure_distrobox(target_root: Path, distro: DistroConfig, p_btrfs: str):
+    os_id = distro["id"]
+    multiboot_dir = target_root / "etc" / "multiboot"
+    multiboot_dir.mkdir(parents=True, exist_ok=True)
+    (multiboot_dir / "os-id").write_text(f"{os_id}\n", encoding="utf-8")
+
+    script_source = Path(__file__).resolve().with_name("multiboot_distrobox.sh")
+    if not script_source.is_file():
+        raise FileNotFoundError(f"MultiBoot Distrobox launcher not found: {script_source}")
+    script_target = target_root / "usr" / "local" / "bin" / "multiboot-distrobox"
+    script_target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(script_source, script_target)
+    script_target.chmod(0o755)
+
+    pool_mount = target_root / "mnt" / "multiboot-pool"
+    pool_mount.mkdir(parents=True, exist_ok=True)
+    fstab_path = target_root / "etc" / "fstab"
+    fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
+    fstab_lines = [
+        line for line in fstab_lines
+        if len(line.split()) < 2 or line.split()[1] != "/mnt/multiboot-pool"
+    ]
+    pool_uuid = subprocess.check_output(
+        ["blkid", "-s", "UUID", "-o", "value", p_btrfs],
+        text=True,
+    ).strip()
+    fstab_lines.append(
+        f"UUID={pool_uuid}  /mnt/multiboot-pool  btrfs  subvolid=5,noauto,{BTRFS_OPTS}  0 0"
+    )
+    fstab_path.write_text("\n".join(fstab_lines) + "\n", encoding="utf-8")
+
+
+def initial_username_from_target(target: Path) -> str:
+    passwd_path = target / "etc" / "passwd"
+    if not passwd_path.is_file():
+        raise FileNotFoundError(f"Target passwd database not found: {passwd_path}")
+    for line in passwd_path.read_text(encoding="utf-8").splitlines():
+        fields = line.split(":")
+        if len(fields) >= 3 and fields[2] == "1000":
+            return fields[0]
+    raise RuntimeError(f"No initial user with UID 1000 found in {passwd_path}")
+
+
+def configure_rootless_podman_subids(target: Path, username: str):
+    for subid_name in ("subuid", "subgid"):
+        subid_path = target / "etc" / subid_name
+        subid_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = subid_path.read_text(encoding="utf-8").splitlines() if subid_path.is_file() else []
+        if any(line.startswith(f"{username}:") for line in lines):
+            continue
+
+        used_ranges = []
+        for line in lines:
+            fields = line.split(":")
+            if len(fields) == 3 and fields[1].isdigit() and fields[2].isdigit():
+                start = int(fields[1])
+                used_ranges.append((start, start + int(fields[2])))
+        start = 100000
+        while any(start < range_end and start + 65536 > range_start for range_start, range_end in used_ranges):
+            start += 65536
+        lines.append(f"{username}:{start}:65536")
+        subid_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def install_distrobox_packages(target: Path, distro_type: str):
+    if distro_type == "fedora":
+        chroot_run(target, ["dnf", "-y", "install", "podman", "distrobox", "fuse-overlayfs"])
+    elif distro_type == "debian":
+        chroot_run(target, ["apt-get", "update"])
+        chroot_run(
+            target,
+            [
+                "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
+                "podman", "distrobox", "uidmap", "fuse-overlayfs",
+            ],
+        )
+    elif distro_type == "alpine":
+        enable_alpine_community_repositories(target)
+        chroot_run(target, ["env", "TMPDIR=/var/tmp", "/sbin/apk", "update"])
+        chroot_run(
+            target,
+            ["env", "TMPDIR=/var/tmp", "/sbin/apk", "add", "podman", "distrobox", "fuse-overlayfs"],
+        )
+    else:
+        raise ValueError(f"Unsupported distribution type for Distrobox: {distro_type}")
+
+
 def configure_snapper_baseline(target: Path, p_btrfs: str, distro: DistroConfig, user_cfg: dict):
     did = distro["id"]
     dtype = distro["type"]
@@ -2255,6 +2342,7 @@ def configure_post_chroot(
                 chroot_run(target, ["usermod", "-aG", "seat", uname], check=False)
                 chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
 
+        configure_rootless_podman_subids(target, uname)
         configure_zram(target, dtype)
         configure_chrony(target, dtype)
         if get_arch_spec()["family"] == "amd64":
@@ -2464,6 +2552,7 @@ def bootstrap_distro(
             "install", "@core", "@virtualization", arch["fedora_efi_pkg"], "swtpm", "swtpm-tools",
             FLATPAK_PACKAGE, SNAPD_PACKAGE, "kernel", "btrfs-progs", "snapper", "libdnf5-plugin-actions",
             "sudo", "akmods", "kmodtool", "openssl", "mokutil",
+            "podman", "distrobox", "fuse-overlayfs",
             "zsh", "git", "etckeeper", "curl", "starship", "util-linux-user", "chrony",
             "bash-completion", "PackageKit-command-not-found",
             "fontconfig", "google-carlito-fonts", "google-crosextra-caladea-fonts",
@@ -2532,7 +2621,8 @@ def bootstrap_distro(
                     arch["debian_efi_pkg"], "swtpm", "swtpm-tools", "virt-manager", FLATPAK_PACKAGE,
                     "dkms", "build-essential", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
-                    "mokutil", "sbsigntool", "zsh", "git", "etckeeper", "curl", "starship", "chrony",
+                    "mokutil", "sbsigntool", "podman", "distrobox", "uidmap", "fuse-overlayfs",
+                    "zsh", "git", "etckeeper", "curl", "starship", "chrony",
                     "zram-tools",
                     "bash-completion", "command-not-found",
                     *debian_font_packages,
@@ -2573,6 +2663,7 @@ def bootstrap_distro(
                     "akms", "linux-lts-dev", "xz",
                     arch["qemu_system"], "qemu-img", "libvirt-daemon", "libvirt-client",
                     arch["alpine_efi_pkg"], "swtpm", "virt-install",
+                    "podman", "distrobox", "fuse-overlayfs",
                     "kbd", "eudev", "libinput", "xf86-input-libinput",
                     "zsh", "git", "etckeeper", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
                     "zram-init", "zram-init-openrc",
@@ -2611,6 +2702,7 @@ def bootstrap_distro(
     chroot_run(target, ["fc-cache", "-f"])
     generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
+    configure_distrobox(target, distro, p_btrfs)
 
     boot_dir = target / "boot"
     kernel_file = ""

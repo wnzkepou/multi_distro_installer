@@ -10,6 +10,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Automated Preflight & Self-Bootstrapping (`preflight_check`): Validates UEFI boot mode, verifies `btrfs-progs >= 6.1`, auto-installs missing host CLI tools (`debootstrap`, `sbsigntools`, `mokutil`, `efibootmgr`) via `dnf`/`apt-get`, and stages upstream rEFInd (0.14.2) binaries and Btrfs EFI drivers.
 - AMDGPU & ROCm: Always installs native AMD firmware and Mesa graphics packages and uses the distro kernel's `amdgpu` driver. Debian also installs `firmware-misc-nonfree`. ROCm runtime installation is optional; ROCm development support (HIP compiler and headers, plus available rocBLAS, hipBLAS, MIOpen, FFT, RCCL, and rocRAND libraries) is a suboption. Fedora and Debian install selected packages from their configured distro repositories, with Debian checking architecture-specific availability; no custom AMD repository is added. Alpine enables OpenRC's `modules` service at boot and configures `amdgpu` through `/etc/modules-load.d`; Alpine 3.24 currently has no ROCm packages in its configured repositories. The initial user is added to the `video` and `render` groups for GPU device access; group membership takes effect at login.
 - Folder-Isolated Btrfs Subvolume Hierarchy: Every OS lives inside its own top-level directory (`<os_id>/@*`) in `subvolid=5`, eliminating cross-distro file collisions while sharing `shared/@projects`, `shared/@containers`, `shared/@libvirt`, and `shared/@swap`.
+- Cross-Distro Containers: Installs Podman, Distrobox, and rootless overlay support on Fedora, Debian, and Alpine. `multiboot-distrobox` creates persistent containers from the matching distro release image for other installed OS IDs, refuses the currently booted OS, and bind-mounts shared `/srv/projects`. It keeps Distrobox's default host-home behavior; `--installed-home` optionally uses the selected OS's `@home`. Containers use fresh base images, not snapshots or copies of installed OS roots.
 - Dual Swap: Keeps the existing per-distro Btrfs swapfile enabled and also configures zram. Fedora checks for `zram-generator-defaults` and installs it if missing; Debian enables `zram-tools` with `PERCENT=50`; Alpine enables `zram-init` through OpenRC with a zram swap sized to half of detected RAM.
 - End-to-End UEFI Secure Boot: Chains Microsoft-CA-signed shim → locally MOK-signed rEFInd (`grub<arch>.efi`) + MOK-signed `btrfs_<arch>.efi` → signed kernels. Fedora enables akmods with the enrolled MOK key; Debian installs DKMS, build tools, and kernel headers and enables DKMS builds for all installed kernels with MOK signing. Alpine installs AKMS and LTS kernel development files, then signs AKMS modules after kernel rebuilds and before boot; it also re-signs LTS kernel updates through `kernel-hooks`.
 - Fedora DNF & RPM Fusion: Configures DNF for up to 10 parallel package downloads and retains its package cache. Enables the official RPM Fusion free/nonfree repositories and installs their AppStream metadata so GNOME Software and Discover can display repository apps.
@@ -59,7 +60,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 MULTIBOOT_POOL (subvolid=5)
 ├── shared/
 │   ├── @projects              -> /srv/projects (symlinked to ~/Projects, UID/GID 1000)
-│   ├── @containers            -> /var/lib/containers (OCI images shared across distros)
+│   ├── @containers            -> /var/lib/containers (rootful OCI image storage)
 │   ├── @libvirt               -> /var/lib/libvirt/images (nodatacow, VM disks + virtio-win.iso)
 │   └── @swap                  -> /swap (nodatacow, holds per-distro swapfile_<os_id>)
 ├── fedora_kde/
@@ -77,6 +78,19 @@ MULTIBOOT_POOL (subvolid=5)
 ```
 
 > Why isolate `@home` per distro? Sharing `/home` between `glibc` distros (Fedora, Debian) and `musl` distros (Alpine) causes compiled language caches (`~/.cargo`, `~/.npm`, Python `venv`) to fail with binary incompatibility errors. Isolating `<os_id>/@home` while mounting `shared/@projects` inside each OS gives you clean builds everywhere.
+
+### Cross-Distro Distrobox Containers
+
+Use the launcher from any installed OS to list and enter containers for other OS IDs in the pool:
+
+```bash
+multiboot-distrobox list
+multiboot-distrobox enter debian_gnome
+multiboot-distrobox enter alpine_sway --installed-home -- sh -l
+multiboot-distrobox remove debian_gnome
+```
+
+The first `enter` pulls the corresponding Fedora, Debian, or Alpine release image and creates a persistent Distrobox. By default, Distrobox uses its standard host-home integration. Add `--installed-home` before `--` to instead use the selected installation's UID 1000 `@home` subvolume as the container home; this changes the container's `HOME` but does not disable Distrobox's usual host-home integration. Shared `/srv/projects` is mounted read-write in either mode. Container package changes persist in the Distrobox; they do not inherit installed OS packages or modify/snapshot the installed OS root. Rootless Distrobox image storage remains per initial user and per host OS. `remove <os-id>` removes containers created in either home mode. The current OS ID is excluded from the launcher.
 
 ## Prerequisites & Live Environment
 
@@ -159,6 +173,7 @@ sudo ./multiboot_maint.py
 11. Configure x86 compatibility for this architecture: Enables Debian `i386` with native-package filtering on amd64; on arm64 it configures Box64, binfmt, Debian Box86/foreign architectures, and available matching compatibility libraries. Alpine cannot install foreign-architecture packages.
 12. Verify Box64 binfmt support on this system: Executes minimal x86_64 and 32-bit x86 ELF smoke tests through the active kernel handlers; run after rebooting into a configured arm64 system.
 13. Enable Firefox H.264 playback: Installs Fedora's RPM Fusion `ffmpeg` or Debian's `ffmpeg` package on existing installations.
+14. Set up Distrobox: Installs Podman and Distrobox and configures the cross-OS launcher for each installed Fedora, Debian, and Alpine system.
 
 ### 4. Windows 11 KVM Guest Provisioning (arm64 & amd64)
 
@@ -192,6 +207,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request 
 ├── config/zsh/                 # Portable Zsh and Starship configuration
 ├── multi_distro_installer.py   # Preflight, GPT/Btrfs setup, chroot bootstrap, Snapper & Secure Boot
 ├── multiboot_maint.py          # Interactive pool inspector, Snapper rollback, rEFInd sync & single-OS add
+├── multiboot_distrobox.sh      # Cross-OS Distrobox launcher
 ├── win11_vm.py                 # Dual-arch Windows 11 KVM guest provisioner & cross-distro VM registrar
 └── README.md                   # Architecture, usage & CI documentation
 ```
