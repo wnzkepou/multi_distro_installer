@@ -467,6 +467,34 @@ def install_firefox_from_extrepo_for_debian():
         print(f"ExtRepo Firefox configured for {os_id}.")
 
 
+def configure_europe_ntp():
+    distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
+    targets = [
+        (os_id, POOL_MNT / os_id / "@", distro_by_id[os_id]["type"])
+        for os_id in list_installed_os_folders()
+        if os_id in distro_by_id
+    ]
+    if not targets:
+        print("No supported installed systems found.")
+        return
+
+    for os_id, root_dir, distro_type in targets:
+        print(f"Configuring europe.pool.ntp.org for {os_id}...")
+        with installer.chroot_env(root_dir, mount_run=False, mount_efivars=False):
+            if distro_type == "fedora":
+                installer.chroot_run(root_dir, ["dnf", "-y", "install", "chrony"])
+            elif distro_type == "debian":
+                installer.chroot_run(root_dir, ["apt-get", "update"])
+                installer.chroot_run(
+                    root_dir,
+                    ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "chrony"],
+                )
+            elif distro_type == "alpine":
+                installer.chroot_run(root_dir, ["apk", "add", "chrony", "chrony-openrc"])
+            installer.configure_chrony(root_dir, distro_type)
+        print(f"Time synchronization configured for {os_id}.")
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit("Run this maintenance helper as root.")
@@ -485,7 +513,8 @@ def main():
             print("  [7] Install / Enable Snap on Fedora and Debian")
             print("  [8] Install desktop store integrations & RPM Fusion AppStream data")
             print("  [9] Replace Firefox ESR with ExtRepo Firefox on Debian")
-            print("  [10] Exit")
+            print("  [10] Configure Europe NTP server on installed systems")
+            print("  [11] Exit")
 
             choice = input("Select action: ").strip()
             if choice == "1":
@@ -507,6 +536,8 @@ def main():
             elif choice == "9":
                 install_firefox_from_extrepo_for_debian()
             elif choice == "10":
+                configure_europe_ntp()
+            elif choice == "11":
                 break
             else:
                 print("Invalid choice.")

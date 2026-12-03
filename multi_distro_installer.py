@@ -1023,6 +1023,30 @@ def configure_user_zsh(target: Path, username: str, uid: int, gid: int):
     starship_config.chmod(0o644)
 
 
+def configure_chrony(target: Path, distro_type: str):
+    if distro_type == "fedora":
+        config_path = target / "etc" / "chrony.conf"
+    elif distro_type in ("debian", "alpine"):
+        config_path = target / "etc" / "chrony" / "chrony.conf"
+    else:
+        raise ValueError(f"Unsupported distribution type for Chrony: {distro_type}")
+
+    lines = config_path.read_text(encoding="utf-8").splitlines()
+    lines = [
+        line
+        for line in lines
+        if line.strip().split(maxsplit=1)[:1] not in (["pool"], ["server"], ["peer"])
+    ]
+    config_path.write_text("pool europe.pool.ntp.org iburst\n" + "\n".join(lines) + "\n", encoding="utf-8")
+
+    if distro_type == "fedora":
+        chroot_run(target, ["systemctl", "enable", "chronyd.service"])
+    elif distro_type == "debian":
+        chroot_run(target, ["systemctl", "enable", "chrony.service"])
+    else:
+        chroot_run(target, ["rc-update", "add", "chronyd", "default"])
+
+
 def sign_alpine_kernel(kernel: Path, key: Path, cert: Path):
     signed_kernel = kernel.with_name(f"{kernel.name}.signed")
     try:
@@ -1322,6 +1346,7 @@ def configure_post_chroot(
                 chroot_run(target, ["usermod", "-aG", "seat", uname], check=False)
                 chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
 
+        configure_chrony(target, dtype)
         configure_user_zsh(target, uname, int(uid), int(gid))
 
     projects_dir = target / "srv" / "projects"
@@ -1488,7 +1513,7 @@ def bootstrap_distro(
             "install", "@core", "@virtualization", arch["fedora_efi_pkg"], "swtpm", "swtpm-tools",
             FLATPAK_PACKAGE, SNAPD_PACKAGE, "kernel", "btrfs-progs", "snapper", "libdnf5-plugin-actions",
             "sudo", "akmods", "kmodtool", "openssl", "mokutil",
-            "zsh", "git", "curl", "starship", "util-linux-user",
+            "zsh", "git", "curl", "starship", "util-linux-user", "chrony",
             f"shim-{sfx}", f"grub2-efi-{sfx}", distro["desktop"],
             *distro.get("software_center_packages", []),
         ] + distro.get("initial_packages", []) + rpmfusion_release_packages + cache_arg
@@ -1526,7 +1551,8 @@ def bootstrap_distro(
                     arch["debian_efi_pkg"], "swtpm", "swtpm-tools", "virt-manager", FLATPAK_PACKAGE,
                     "dkms", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
-                    "mokutil", "sbsigntool", "zsh", "git", "curl", "starship", "firefox", distro["desktop"],
+                    "mokutil", "sbsigntool", "zsh", "git", "curl", "starship", "chrony",
+                    "firefox", distro["desktop"],
                     *distro.get("software_center_packages", []),
                     *distro.get("initial_packages", []),
                 ],
@@ -1555,7 +1581,7 @@ def bootstrap_distro(
                     arch["qemu_system"], "qemu-img", "libvirt-daemon", "libvirt-client",
                     arch["alpine_efi_pkg"], "swtpm", "virt-install",
                     "kbd", "eudev", "libinput", "xf86-input-libinput",
-                    "zsh", "git", "curl", "ncurses", "starship", FLATPAK_PACKAGE,
+                    "zsh", "git", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),
                 ],
