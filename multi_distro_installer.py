@@ -39,6 +39,8 @@ REFIND_VERSION = "0.14.2"
 REFIND_ZIP_URL = f"https://sourceforge.net/projects/refind/files/{REFIND_VERSION}/refind-bin-{REFIND_VERSION}.zip/download"
 ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
+BOX64_RELEASE = "v0.4.4"
+BOX86_COMMIT = "bb716a2a6576cc06da811bf55e31e2f6f03b7596"
 EFI_PARTITION_END_MIB = 1025
 BOOT_PARTITION_END_MIB = 5121
 DEBIAN_I386_COMPAT_PACKAGES = [
@@ -82,6 +84,28 @@ FEDORA_I686_COMPAT_PACKAGES = [
     "pulseaudio-libs.i686",
     "fontconfig.i686",
     "freetype.i686",
+]
+DEBIAN_ARMHF_COMPAT_PACKAGES = [
+    "libc6:armhf",
+    "libgcc-s1:armhf",
+    "libstdc++6:armhf",
+    "zlib1g:armhf",
+    "libncurses6:armhf",
+    "libtinfo6:armhf",
+    "libx11-6:armhf",
+    "libxext6:armhf",
+    "libxrender1:armhf",
+    "libxrandr2:armhf",
+    "libxfixes3:armhf",
+    "libxi6:armhf",
+    "libxcursor1:armhf",
+    "libxinerama1:armhf",
+    "libgl1:armhf",
+    "libglx-mesa0:armhf",
+    "libasound2t64:armhf",
+    "libpulse0:armhf",
+    "libfontconfig1:armhf",
+    "libfreetype6:armhf",
 ]
 
 
@@ -1146,6 +1170,185 @@ def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) ->
     return True
 
 
+def _installed_debian_arch_packages(target: Path) -> set[str]:
+    result = chroot_run(
+        target,
+        ["dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Package}:${Architecture}\\n"],
+        capture_output=True,
+    )
+    return {
+        fields[1]
+        for line in (result.stdout or "").splitlines()
+        if len(fields := line.split(maxsplit=1)) == 2 and len(fields[0]) > 1 and fields[0][1] == "i"
+    }
+
+
+def _available_debian_arch_packages(target: Path, packages: list[str]) -> set[str]:
+    result = chroot_run(target, ["apt-cache", "show", *packages], capture_output=True)
+    available = set()
+    package_name = None
+    package_arch = None
+    for line in [*(result.stdout or "").splitlines(), ""]:
+        if not line:
+            if package_name and package_arch:
+                available.add(f"{package_name}:{package_arch}")
+            package_name = None
+            package_arch = None
+        elif line.startswith("Package: "):
+            package_name = line.removeprefix("Package: ").strip()
+        elif line.startswith("Architecture: "):
+            package_arch = line.removeprefix("Architecture: ").strip()
+    return available
+
+
+def _available_fedora_arch_packages(target: Path, arch: str, packages: list[str]) -> set[str]:
+    if not packages:
+        return set()
+    result = chroot_run(
+        target,
+        ["dnf", "repoquery", "--available", "--arch", arch, "--qf", "%{name}.%{arch}", *packages],
+        capture_output=True,
+    )
+    return set((result.stdout or "").splitlines())
+
+
+def _build_box64_from_source(target: Path):
+    chroot_run(
+        target,
+        [
+            "sh",
+            "-c",
+            "set -eu; "
+            'src="$(mktemp -d /var/tmp/box64.XXXXXX)"; '
+            "trap 'rm -rf \"$src\"' EXIT; "
+            f'git clone --depth 1 --branch {BOX64_RELEASE} https://github.com/ptitSeb/box64.git "$src/source"; '
+            'cmake -S "$src/source" -B "$src/build" -DARM_DYNAREC=ON -DBOX32=ON -DBOX32_BINFMT=ON '
+            '-DCMAKE_BUILD_TYPE=RelWithDebInfo; '
+            'cmake --build "$src/build" --parallel 2; '
+            'cmake --install "$src/build"',
+        ],
+    )
+
+
+def _build_box86_from_source(target: Path):
+    chroot_run(
+        target,
+        [
+            "sh",
+            "-c",
+            "set -eu; "
+            'src="$(mktemp -d /var/tmp/box86.XXXXXX)"; '
+            "trap 'rm -rf \"$src\"' EXIT; "
+            'git init "$src/source"; '
+            f'git -C "$src/source" fetch --depth 1 https://github.com/ptitSeb/box86.git {BOX86_COMMIT}; '
+            'git -C "$src/source" checkout --detach FETCH_HEAD; '
+            'cmake -S "$src/source" -B "$src/build" -DARM64=1 -DCMAKE_BUILD_TYPE=RelWithDebInfo; '
+            'cmake --build "$src/build" --parallel 2; '
+            'cmake --install "$src/build"',
+        ],
+    )
+
+
+def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
+    if distro_type == "debian":
+        chroot_run(target, ["dpkg", "--add-architecture", "amd64"])
+        chroot_run(target, ["dpkg", "--add-architecture", "i386"])
+        chroot_run(target, ["dpkg", "--add-architecture", "armhf"])
+        chroot_run(target, ["apt-get", "update"])
+
+        box64_available = "box64:arm64" in _available_debian_arch_packages(target, ["box64"])
+        available_compat_packages = _available_debian_arch_packages(
+            target,
+            [
+                *DEBIAN_I386_COMPAT_PACKAGES,
+                *[package.replace(":i386", ":amd64") for package in DEBIAN_I386_COMPAT_PACKAGES],
+                *DEBIAN_ARMHF_COMPAT_PACKAGES,
+            ],
+        )
+        installed_packages = _installed_debian_arch_packages(target)
+        compat_packages = []
+        for package in DEBIAN_I386_COMPAT_PACKAGES:
+            base_package = package.removesuffix(":i386")
+            for arch in ("amd64", "i386"):
+                arch_package = f"{base_package}:{arch}"
+                if f"{base_package}:arm64" in installed_packages and arch_package in available_compat_packages:
+                    compat_packages.append(arch_package)
+        armhf_packages = [
+            package
+            for package in DEBIAN_ARMHF_COMPAT_PACKAGES
+            if f"{package.removesuffix(':armhf')}:arm64" in installed_packages and package in available_compat_packages
+        ]
+        install_packages = [
+            "git",
+            "cmake",
+            "build-essential",
+            "gcc-arm-linux-gnueabihf",
+            "libc6-dev-armhf-cross",
+            *compat_packages,
+            *armhf_packages,
+        ]
+        if box64_available:
+            install_packages.append("box64")
+        else:
+            print("Box64 is unavailable for Debian arm64 in configured APT repositories; building upstream v0.4.4.")
+        chroot_run(
+            target,
+            ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *dict.fromkeys(install_packages)],
+        )
+        if not box64_available:
+            _build_box64_from_source(target)
+        _build_box86_from_source(target)
+        chroot_run(target, ["systemctl", "enable", "systemd-binfmt.service"])
+    elif distro_type == "fedora":
+        box64_available = "box64.aarch64" in _available_fedora_arch_packages(target, "aarch64", ["box64"])
+        if box64_available:
+            chroot_run(target, ["dnf", "-y", "install", "box64.aarch64"])
+        else:
+            print("Box64 is unavailable for Fedora aarch64 in configured DNF repositories; building upstream v0.4.4.")
+            chroot_run(target, ["dnf", "-y", "install", "cmake", "gcc", "gcc-c++", "git", "make"])
+            _build_box64_from_source(target)
+
+        result = chroot_run(target, ["rpm", "-qa", "--qf", "%{NAME}.%{ARCH}\\n"], capture_output=True)
+        installed_packages = set((result.stdout or "").splitlines())
+        compat_packages = []
+        for arch, package_list in (("x86_64", FEDORA_I686_COMPAT_PACKAGES), ("i686", FEDORA_I686_COMPAT_PACKAGES)):
+            package_names = [package.removesuffix(".i686") for package in package_list]
+            available_packages = _available_fedora_arch_packages(target, arch, package_names)
+            for package in package_list:
+                base_package = package.removesuffix(".i686")
+                if f"{base_package}.aarch64" in installed_packages and f"{base_package}.{arch}" in available_packages:
+                    compat_packages.append(f"{base_package}.{arch}")
+        if compat_packages:
+            chroot_run(target, ["dnf", "-y", "install", *dict.fromkeys(compat_packages)])
+        chroot_run(target, ["systemctl", "enable", "systemd-binfmt.service"])
+    elif distro_type == "alpine":
+        result = chroot_run(target, ["/sbin/apk", "search", "-x", "box64"], capture_output=True)
+        if (result.stdout or "").strip():
+            chroot_run(target, ["/sbin/apk", "add", "box64"])
+        else:
+            print("Box64 is unavailable for Alpine aarch64 in configured APK repositories; building upstream v0.4.4.")
+            chroot_run(
+                target,
+                [
+                    "/sbin/apk",
+                    "add",
+                    "git",
+                    "cmake",
+                    "build-base",
+                    "argp-standalone",
+                    "musl-obstack",
+                    "musl-fts",
+                    "libucontext",
+                    "musl-legacy-error",
+                ],
+            )
+            _build_box64_from_source(target)
+        print("APK is single-architecture; foreign x86 compatibility libraries are not installed on Alpine.")
+    else:
+        raise ValueError(f"Unsupported distribution type for arm64 multiarch: {distro_type}")
+    return True
+
+
 def sign_alpine_kernel(kernel: Path, key: Path, cert: Path):
     signed_kernel = kernel.with_name(f"{kernel.name}.signed")
     try:
@@ -1446,7 +1649,10 @@ def configure_post_chroot(
                 chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
 
         configure_chrony(target, dtype)
-        configure_amd64_multiarch(target, dtype, get_arch_spec()["family"])
+        if get_arch_spec()["family"] == "amd64":
+            configure_amd64_multiarch(target, dtype, "amd64")
+        else:
+            configure_arm64_multiarch(target, dtype)
         configure_user_zsh(target, uname, int(uid), int(gid))
 
     projects_dir = target / "srv" / "projects"
