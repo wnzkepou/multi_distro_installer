@@ -424,6 +424,23 @@ def install_fedora_microsoft_fonts(target: Path, rpm_cache_path: Path):
         rpm_target_path.unlink(missing_ok=True)
 
 
+def ensure_fedora_zram(target: Path, arch: dict[str, str], cache_args: list[str]):
+    package_query = ["rpm", "-q", "zram-generator-defaults"]
+    result = chroot_run(target, package_query, check=False, capture_output=True)
+    if result.returncode == 0:
+        return
+
+    print("Fedora zram support is missing; installing zram-generator-defaults.")
+    run(
+        [
+            "dnf", "-y", "--use-host-config", f"--installroot={target}",
+            f"--forcearch={arch['fedora_arch']}", "install", "zram-generator-defaults",
+            *cache_args,
+        ]
+    )
+    chroot_run(target, package_query)
+
+
 def locate_refind_assets() -> tuple[Path | None, Path | None]:
     """Finds refind_<arch>.efi and btrfs_<arch>.efi on the host live system."""
     arch = get_arch_spec()
@@ -1219,6 +1236,38 @@ def configure_chrony(target: Path, distro_type: str):
         chroot_run(target, ["rc-update", "add", "chronyd", "default"])
 
 
+def configure_zram(target: Path, distro_type: str):
+    if distro_type == "debian":
+        config_path = target / "etc" / "default" / "zramswap"
+        lines = config_path.read_text(encoding="utf-8").splitlines() if config_path.is_file() else []
+        lines = [
+            line for line in lines
+            if line.lstrip().startswith("#") or line.partition("=")[0].strip() != "PERCENT"
+        ]
+        lines.append("PERCENT=50")
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        chroot_run(target, ["systemctl", "enable", "zramswap.service"])
+    elif distro_type == "alpine":
+        config_path = target / "etc" / "conf.d" / "zram-init"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            "load_on_start=yes\n"
+            "unload_on_stop=yes\n"
+            "num_devices=1\n"
+            "type0=swap\n"
+            "size0=$(awk '/^MemTotal:/ {print int($2 / 2048)}' /proc/meminfo)\n"
+            "algo0=zstd\n"
+            "labl0=zram_swap\n",
+            encoding="utf-8",
+        )
+        chroot_run(target, ["rc-update", "add", "zram-init", "boot"])
+    elif distro_type == "fedora":
+        return
+    else:
+        raise ValueError(f"Unsupported distribution type for zram: {distro_type}")
+
+
 def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) -> bool:
     if host_arch != "amd64":
         return False
@@ -1906,6 +1955,7 @@ def configure_post_chroot(
                 chroot_run(target, ["usermod", "-aG", "seat", uname], check=False)
                 chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
 
+        configure_zram(target, dtype)
         configure_chrony(target, dtype)
         if get_arch_spec()["family"] == "amd64":
             configure_amd64_multiarch(target, dtype, "amd64")
@@ -2096,6 +2146,7 @@ def bootstrap_distro(
         ] + distro.get("initial_packages", []) + rpmfusion_release_packages + cache_arg
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
+            ensure_fedora_zram(target, arch, cache_arg)
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
             if font_rpm_cache_path is not None:
                 install_fedora_microsoft_fonts(target, font_rpm_cache_path)
@@ -2147,6 +2198,7 @@ def bootstrap_distro(
                     "dkms", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
                     "mokutil", "sbsigntool", "zsh", "git", "etckeeper", "curl", "starship", "chrony",
+                    "zram-tools",
                     "bash-completion", "command-not-found",
                     *debian_font_packages,
                     "firefox", distro["desktop"],
@@ -2179,6 +2231,7 @@ def bootstrap_distro(
                     arch["alpine_efi_pkg"], "swtpm", "virt-install",
                     "kbd", "eudev", "libinput", "xf86-input-libinput",
                     "zsh", "git", "etckeeper", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
+                    "zram-init", "zram-init-openrc",
                     "bash-completion", "command-not-found",
                     "fontconfig", "font-carlito", "font-croscore", "font-noto",
                     *distro.get("initial_packages", []),
