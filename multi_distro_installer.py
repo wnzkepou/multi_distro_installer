@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import errno
 import getpass
+import hashlib
 import json
 import os
 import shutil
@@ -38,6 +39,15 @@ BTRFS_OPTS = "defaults,noatime,compress=zstd:1,space_cache=v2"
 BTRFS_NOCOW_OPTS = "defaults,noatime,nodatacow"
 REFIND_VERSION = "0.14.2"
 REFIND_ZIP_URL = f"https://sourceforge.net/projects/refind/files/{REFIND_VERSION}/refind-bin-{REFIND_VERSION}.zip/download"
+MSTTCORE_FONTS_RPM_NAME = "msttcore-fonts-installer-2.6-1.noarch.rpm"
+MSTTCORE_FONTS_RPM_URL = (
+    "https://downloads.sourceforge.net/project/mscorefonts2/rpms/"
+    f"{MSTTCORE_FONTS_RPM_NAME}"
+)
+MSTTCORE_FONTS_RPM_SHA256 = "55d7f3a86533225634ff3ea2384b4356d9665a29cc7eeacff16602a1714afbb4"
+FONT_POLICY_PACKAGED = "packaged"
+FONT_POLICY_FEDORA_EXTERNAL = "fedora_external"
+FONT_POLICY_ALTERNATIVES = "alternatives"
 ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
 BOX64_RELEASE = "v0.4.4"
@@ -390,6 +400,29 @@ def download_cached_file(url: str, destination: Path):
     if not partial.is_file() or partial.stat().st_size == 0:
         raise RuntimeError(f"Download did not produce a non-empty cache file: {destination}")
     partial.replace(destination)
+
+
+def download_verified_file(url: str, destination: Path, expected_sha256: str):
+    download_cached_file(url, destination)
+    actual_sha256 = hashlib.sha256(destination.read_bytes()).hexdigest()
+    if actual_sha256.lower() != expected_sha256.lower():
+        destination.unlink()
+        raise ValueError(f"SHA-256 verification failed for downloaded file: {destination}")
+
+
+def install_fedora_microsoft_fonts(target: Path, rpm_cache_path: Path):
+    rpm_target_path = target / "var" / "tmp" / MSTTCORE_FONTS_RPM_NAME
+    rpm_target_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(rpm_cache_path, rpm_target_path)
+    try:
+        chroot_run(target, ["dnf", "-y", "install", "cabextract", "curl", "fontconfig"])
+        # The verified SHA-256 pins this third-party RPM without trusting an external signing key.
+        chroot_run(
+            target,
+            ["rpm", "--nosignature", "-Uvh", f"/var/tmp/{MSTTCORE_FONTS_RPM_NAME}"],
+        )
+    finally:
+        rpm_target_path.unlink(missing_ok=True)
 
 
 def locate_refind_assets() -> tuple[Path | None, Path | None]:
@@ -801,6 +834,22 @@ def select_distros(single_mode: bool = False) -> list[DistroConfig]:
     return selected
 
 
+def select_font_policy() -> str:
+    print("\n--- Microsoft Fonts & Cambria/Calibri Alternatives ---")
+    print("  [1] Microsoft fonts where packaged (Debian; accept EULA); open alternatives elsewhere")
+    print("  [2] Option 1 plus the third-party Microsoft font installer on Fedora")
+    print("  [3] Open-source alternatives only; do not install proprietary fonts")
+    while True:
+        choice = input("Select font policy [1-3]: ").strip()
+        if choice == "1":
+            return FONT_POLICY_PACKAGED
+        if choice == "2":
+            return FONT_POLICY_FEDORA_EXTERNAL
+        if choice == "3":
+            return FONT_POLICY_ALTERNATIVES
+        print("Invalid selection. Choose 1, 2, or 3.")
+
+
 def ensure_shared_subvolumes(top_mnt: Path):
     shared_dir = top_mnt / "shared"
     shared_dir.mkdir(parents=True, exist_ok=True)
@@ -1111,6 +1160,30 @@ def configure_git(target: Path, username: str, uid: int, gid: int):
             ],
         )
     os.chown(target / "home" / username / ".gitconfig", uid, gid)
+
+
+def configure_font_substitutions(target: Path, distro_type: str, font_policy: str):
+    if distro_type == "fedora" and font_policy == FONT_POLICY_FEDORA_EXTERNAL:
+        return
+
+    cambria_substitute = "Noto Serif" if distro_type == "alpine" else "Caladea"
+    config_dir = target / "etc" / "fonts" / "conf.d"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "99-multidistro-office-fonts.conf").write_text(
+        '<?xml version="1.0"?>\n'
+        '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n'
+        "<fontconfig>\n"
+        "  <alias>\n"
+        "    <family>Calibri</family>\n"
+        "    <prefer><family>Carlito</family></prefer>\n"
+        "  </alias>\n"
+        "  <alias>\n"
+        "    <family>Cambria</family>\n"
+        f"    <prefer><family>{cambria_substitute}</family></prefer>\n"
+        "  </alias>\n"
+        "</fontconfig>\n",
+        encoding="utf-8",
+    )
 
 
 def configure_etckeeper(target: Path, distro_type: str):
@@ -1959,6 +2032,7 @@ def bootstrap_distro(
     distro: DistroConfig,
     user_cfg: dict,
     mok: dict[str, Path],
+    font_policy: str,
 ) -> dict:
     arch = get_arch_spec()
     sfx = arch["efi_suffix"]
@@ -2005,6 +2079,14 @@ def bootstrap_distro(
         fedora_cache.mkdir(parents=True, exist_ok=True)
         cache_arg = ["--setopt=keepcache=True", f"--setopt=cachedir={fedora_cache}"]
         rpmfusion_release_packages = get_rpmfusion_release_packages()
+        font_rpm_cache_path = None
+        if font_policy == FONT_POLICY_FEDORA_EXTERNAL:
+            font_rpm_cache_path = CACHE_DIR / MSTTCORE_FONTS_RPM_NAME
+            download_verified_file(
+                MSTTCORE_FONTS_RPM_URL,
+                font_rpm_cache_path,
+                MSTTCORE_FONTS_RPM_SHA256,
+            )
         cmd = [
             "dnf", "-y", "--use-host-config", f"--installroot={target}", f"--forcearch={arch['fedora_arch']}",
             "install", "@core", "@virtualization", arch["fedora_efi_pkg"], "swtpm", "swtpm-tools",
@@ -2012,12 +2094,15 @@ def bootstrap_distro(
             "sudo", "akmods", "kmodtool", "openssl", "mokutil",
             "zsh", "git", "etckeeper", "curl", "starship", "util-linux-user", "chrony",
             "bash-completion", "PackageKit-command-not-found",
+            "fontconfig", "google-carlito-fonts", "google-crosextra-caladea-fonts",
             f"shim-{sfx}", f"grub2-efi-{sfx}", distro["desktop"],
             *distro.get("software_center_packages", []),
         ] + distro.get("initial_packages", []) + rpmfusion_release_packages + cache_arg
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
+            if font_rpm_cache_path is not None:
+                install_fedora_microsoft_fonts(target, font_rpm_cache_path)
     elif distro["type"] == "debian":
         deb_cache = package_cache_root / f"debian_{arch['debian_arch']}"
         deb_cache.mkdir(parents=True, exist_ok=True)
@@ -2031,6 +2116,13 @@ def bootstrap_distro(
         apt_lists = apt_cache / "lists"
         for apt_dir in (apt_archives / "partial", apt_lists / "partial"):
             apt_dir.mkdir(parents=True, exist_ok=True)
+        debian_font_packages = [
+            "fontconfig",
+            "fonts-crosextra-caladea",
+            "fonts-crosextra-carlito",
+        ]
+        if font_policy != FONT_POLICY_ALTERNATIVES:
+            debian_font_packages.append("ttf-mscorefonts-installer")
         with chroot_env(
             target,
             [
@@ -2039,6 +2131,15 @@ def bootstrap_distro(
             ],
         ):
             enable_debian_mozilla_repository(target)
+            if font_policy != FONT_POLICY_ALTERNATIVES:
+                chroot_run(
+                    target,
+                    ["debconf-set-selections"],
+                    input_text=(
+                        "ttf-mscorefonts-installer "
+                        "msttcorefonts/accepted-mscorefonts-eula select true\n"
+                    ),
+                )
             chroot_run(
                 target,
                 [
@@ -2051,6 +2152,7 @@ def bootstrap_distro(
                     f"grub-efi-{arch['debian_arch']}-signed",
                     "mokutil", "sbsigntool", "zsh", "git", "etckeeper", "curl", "starship", "chrony",
                     "bash-completion", "command-not-found",
+                    *debian_font_packages,
                     "firefox", distro["desktop"],
                     *distro.get("software_center_packages", []),
                     *distro.get("initial_packages", []),
@@ -2082,6 +2184,7 @@ def bootstrap_distro(
                     "kbd", "eudev", "libinput", "xf86-input-libinput",
                     "zsh", "git", "etckeeper", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
                     "bash-completion", "command-not-found",
+                    "fontconfig", "font-carlito", "font-croscore", "font-noto",
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),
                 ],
@@ -2110,6 +2213,8 @@ def bootstrap_distro(
     if distro["type"] in ("fedora", "debian"):
         configure_snapd(target)
     configure_flathub(target)
+    configure_font_substitutions(target, distro["type"], font_policy)
+    chroot_run(target, ["fc-cache", "-f"])
     generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
 
@@ -2356,6 +2461,7 @@ def main():
         sys.exit("Run this installer as root.")
     prepare_installer_cache()
     preflight_check()
+    font_policy = select_font_policy()
     disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
     check_and_wipe_disk(disk)
     selected_distros = select_distros(single_mode=False)
@@ -2366,7 +2472,7 @@ def main():
     boot_entries = []
 
     for distro in selected_distros:
-        entry = bootstrap_distro(p_efi, p_boot, p_btrfs, distro, user_cfg, mok)
+        entry = bootstrap_distro(p_efi, p_boot, p_btrfs, distro, user_cfg, mok, font_policy)
         boot_entries.append(entry)
 
     setup_refind_and_shim(disk, p_efi, p_boot, p_btrfs, boot_entries, mok, user_cfg)
