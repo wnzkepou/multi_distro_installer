@@ -98,7 +98,7 @@ sudo ./multi_distro_installer.py
 
 ### Zsh, Zinit & Starship
 
-Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the developer account's login shell to Zsh. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
+Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the developer account's login shell to Zsh. Git's global `init.defaultBranch` is set to `main` for both root and the developer account. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
 
 The installer copies the portable [`config/zsh/.zshrc`](./config/zsh/.zshrc) and [`config/zsh/starship.toml`](./config/zsh/starship.toml) into the developer account. Zinit manages syntax highlighting, completions, and autosuggestions; it and its plugins are downloaded the first time Zsh starts, so the first interactive shell needs network access.
 

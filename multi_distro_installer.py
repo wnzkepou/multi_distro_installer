@@ -1101,6 +1101,18 @@ def configure_user_zsh(target: Path, username: str, uid: int, gid: int):
     starship_config.chmod(0o644)
 
 
+def configure_git(target: Path, username: str, uid: int, gid: int):
+    for home in ("/root", f"/home/{username}"):
+        chroot_run(
+            target,
+            [
+                "env", "-i", f"HOME={home}", "PATH=/usr/bin:/bin",
+                "git", "config", "--global", "init.defaultBranch", "main",
+            ],
+        )
+    os.chown(target / "home" / username / ".gitconfig", uid, gid)
+
+
 def configure_chrony(target: Path, distro_type: str):
     if distro_type == "fedora":
         config_path = target / "etc" / "chrony.conf"
@@ -1818,6 +1830,7 @@ def configure_post_chroot(
         else:
             configure_arm64_multiarch(target, dtype)
         configure_user_zsh(target, uname, int(uid), int(gid))
+        configure_git(target, uname, int(uid), int(gid))
 
     projects_dir = target / "srv" / "projects"
     projects_dir.mkdir(parents=True, exist_ok=True)
