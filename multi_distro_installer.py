@@ -1350,6 +1350,13 @@ def configure_gpu_group_access(target: Path, username: str):
     chroot_run(target, ["usermod", "-aG", "video,render", username])
 
 
+def configure_alpine_amdgpu(target: Path):
+    modules_load_dir = target / "etc" / "modules-load.d"
+    modules_load_dir.mkdir(parents=True, exist_ok=True)
+    (modules_load_dir / "amdgpu.conf").write_text("amdgpu\n", encoding="utf-8")
+    chroot_run(target, ["rc-update", "add", "modules", "boot"])
+
+
 def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) -> bool:
     if host_arch != "amd64":
         return False
@@ -1995,6 +2002,7 @@ def configure_post_chroot(
             (modules_load_dir / "hyperv-keyboard.conf").write_text(
                 "i8042\nserio\nserio_raw\nusbhid\nhid_generic\nhv_vmbus\nhid_hyperv\n"
             )
+            configure_alpine_amdgpu(target)
 
             xorg_dir = target / "etc" / "X11" / "xorg.conf.d"
             xorg_dir.mkdir(parents=True, exist_ok=True)
