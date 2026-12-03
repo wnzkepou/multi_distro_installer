@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1242,11 +1243,175 @@ def _build_box86_from_source(target: Path):
             'git init "$src/source"; '
             f'git -C "$src/source" fetch --depth 1 https://github.com/ptitSeb/box86.git {BOX86_COMMIT}; '
             'git -C "$src/source" checkout --detach FETCH_HEAD; '
-            'cmake -S "$src/source" -B "$src/build" -DARM64=1 -DCMAKE_BUILD_TYPE=RelWithDebInfo; '
+            'cmake -S "$src/source" -B "$src/build" -DARM64=1 -DNO_CONF_INSTALL=ON '
+            '-DCMAKE_BUILD_TYPE=RelWithDebInfo; '
             'cmake --build "$src/build" --parallel 2; '
             'cmake --install "$src/build"',
         ],
     )
+
+
+# Minimal static ELFs exercise both handlers without requiring x86 userspace libraries.
+def _box64_binfmt_smoke_elf64() -> bytes:
+    code = b"\xb8\x3c\x00\x00\x00\x31\xff\x0f\x05"
+    entry = 0x400000 + 64 + 56
+    elf_header = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        b"\x7fELF\x02\x01\x01" + b"\x00" * 9,
+        2,
+        62,
+        1,
+        entry,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        0,
+        0,
+        0,
+    )
+    program_header = struct.pack(
+        "<IIQQQQQQ",
+        1,
+        5,
+        0,
+        0x400000,
+        0x400000,
+        len(elf_header) + 56 + len(code),
+        len(elf_header) + 56 + len(code),
+        0x1000,
+    )
+    return elf_header + program_header + code
+
+
+def _box64_binfmt_smoke_elf32() -> bytes:
+    code = b"\xb8\x01\x00\x00\x00\x31\xdb\xcd\x80"
+    entry = 0x08048000 + 52 + 32
+    elf_header = struct.pack(
+        "<16sHHIIIIIHHHHHH",
+        b"\x7fELF\x01\x01\x01" + b"\x00" * 9,
+        2,
+        3,
+        1,
+        entry,
+        52,
+        0,
+        0,
+        52,
+        32,
+        1,
+        0,
+        0,
+        0,
+    )
+    program_header = struct.pack(
+        "<IIIIIIII",
+        1,
+        0,
+        0x08048000,
+        0x08048000,
+        len(elf_header) + 32 + len(code),
+        len(elf_header) + 32 + len(code),
+        5,
+        0x1000,
+    )
+    return elf_header + program_header + code
+
+
+def configure_box64_binfmt(target: Path, distro_type: str):
+    box64_path = next(
+        (
+            path
+            for path in (target / "usr" / "bin" / "box64", target / "usr" / "local" / "bin" / "box64")
+            if path.is_file()
+        ),
+        None,
+    )
+    if box64_path is None:
+        raise FileNotFoundError(f"Box64 executable not found in target root: {target}")
+    box64_runtime_path = f"/{box64_path.relative_to(target).as_posix()}"
+
+    smoke_dir = target / "usr" / "libexec"
+    smoke_dir.mkdir(parents=True, exist_ok=True)
+    smoke_64 = smoke_dir / "multiboot-box64-smoke-x86_64"
+    smoke_32 = smoke_dir / "multiboot-box64-smoke-i386"
+    smoke_check = smoke_dir / "multiboot-box64-binfmt-check"
+    smoke_64_runtime_path = f"/{smoke_64.relative_to(target).as_posix()}"
+    smoke_32_runtime_path = f"/{smoke_32.relative_to(target).as_posix()}"
+    smoke_check_runtime_path = f"/{smoke_check.relative_to(target).as_posix()}"
+    smoke_64.write_bytes(_box64_binfmt_smoke_elf64())
+    smoke_32.write_bytes(_box64_binfmt_smoke_elf32())
+    smoke_check.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'echo "Checking Box64 x86_64 binfmt execution"\n'
+        f'"{smoke_64_runtime_path}"\n'
+        'echo "Checking Box64 32-bit x86 binfmt execution"\n'
+        f'"{smoke_32_runtime_path}"\n',
+        encoding="utf-8",
+    )
+    for path in (smoke_64, smoke_32, smoke_check):
+        path.chmod(0o755)
+
+    binfmt_dir = target / "etc" / "binfmt.d"
+    binfmt_dir.mkdir(parents=True, exist_ok=True)
+    (binfmt_dir / "box64.conf").write_text(
+        ":box64:M::\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:"
+        "\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\x00\\x00\\x00\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:"
+        f"{box64_runtime_path}:\n",
+        encoding="utf-8",
+    )
+    (binfmt_dir / "box32.conf").write_text(
+        ":box32:M::\\x7fELF\\x01\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x03\\x00:"
+        "\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:"
+        f"{box64_runtime_path}:\n",
+        encoding="utf-8",
+    )
+
+    if distro_type in ("debian", "fedora"):
+        unit = target / "etc" / "systemd" / "system" / "box64-binfmt-check.service"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(
+            "[Unit]\n"
+            "Description=Verify Box64 binfmt handlers\n"
+            "Requires=systemd-binfmt.service\n"
+            "After=systemd-binfmt.service\n"
+            "\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            f"ExecStart={smoke_check_runtime_path}\n"
+            "RemainAfterExit=yes\n"
+            "\n"
+            "[Install]\n"
+            "WantedBy=multi-user.target\n",
+            encoding="utf-8",
+        )
+        chroot_run(
+            target,
+            ["systemctl", "enable", "box64-binfmt-check.service"],
+        )
+    elif distro_type == "alpine":
+        local_dir = target / "etc" / "local.d"
+        local_dir.mkdir(parents=True, exist_ok=True)
+        local_script = local_dir / "box64-binfmt.start"
+        local_script.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "binfmt=/proc/sys/fs/binfmt_misc\n"
+            'if [ ! -e "$binfmt/register" ]; then mount -t binfmt_misc binfmt_misc "$binfmt"; fi\n'
+            'if [ -e "$binfmt/box64" ]; then echo -1 > "$binfmt/box64"; fi\n'
+            'if [ -e "$binfmt/box32" ]; then echo -1 > "$binfmt/box32"; fi\n'
+            'cat /etc/binfmt.d/box64.conf > "$binfmt/register"\n'
+            'cat /etc/binfmt.d/box32.conf > "$binfmt/register"\n'
+            f'"{smoke_check_runtime_path}"\n',
+            encoding="utf-8",
+        )
+        local_script.chmod(0o755)
+        chroot_run(target, ["rc-update", "add", "local", "default"])
+    else:
+        raise ValueError(f"Unsupported distribution type for Box64 binfmt: {distro_type}")
 
 
 def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
@@ -1298,7 +1463,6 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
         if not box64_available:
             _build_box64_from_source(target)
         _build_box86_from_source(target)
-        chroot_run(target, ["systemctl", "enable", "systemd-binfmt.service"])
     elif distro_type == "fedora":
         box64_available = "box64.aarch64" in _available_fedora_arch_packages(target, "aarch64", ["box64"])
         if box64_available:
@@ -1320,7 +1484,6 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
                     compat_packages.append(f"{base_package}.{arch}")
         if compat_packages:
             chroot_run(target, ["dnf", "-y", "install", *dict.fromkeys(compat_packages)])
-        chroot_run(target, ["systemctl", "enable", "systemd-binfmt.service"])
     elif distro_type == "alpine":
         result = chroot_run(target, ["/sbin/apk", "search", "-x", "box64"], capture_output=True)
         if (result.stdout or "").strip():
@@ -1346,6 +1509,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
         print("APK is single-architecture; foreign x86 compatibility libraries are not installed on Alpine.")
     else:
         raise ValueError(f"Unsupported distribution type for arm64 multiarch: {distro_type}")
+    configure_box64_binfmt(target, distro_type)
     return True
 
 

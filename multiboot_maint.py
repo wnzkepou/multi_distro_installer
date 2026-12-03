@@ -520,6 +520,19 @@ def configure_x86_multiarch():
             print(f"Skipped x86 compatibility setup for {os_id}.")
 
 
+def verify_box64_binfmt():
+    if installer.get_arch_spec()["family"] != "arm64":
+        print("Box64 binfmt smoke tests require an arm64 system.")
+        return
+
+    smoke_check = Path("/usr/libexec/multiboot-box64-binfmt-check")
+    if not smoke_check.is_file():
+        print("Box64 binfmt checks are not installed; run action 11 and reboot first.")
+        return
+    run([str(smoke_check)])
+    print("Box64 x86_64 and 32-bit x86 binfmt smoke tests passed.")
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit("Run this maintenance helper as root.")
@@ -540,7 +553,8 @@ def main():
             print("  [9] Replace Firefox ESR with ExtRepo Firefox on Debian")
             print("  [10] Configure Europe NTP server on installed systems")
             print("  [11] Configure x86 compatibility for this architecture")
-            print("  [12] Exit")
+            print("  [12] Verify Box64 binfmt support on this system")
+            print("  [13] Exit")
 
             choice = input("Select action: ").strip()
             if choice == "1":
@@ -566,6 +580,8 @@ def main():
             elif choice == "11":
                 configure_x86_multiarch()
             elif choice == "12":
+                verify_box64_binfmt()
+            elif choice == "13":
                 break
             else:
                 print("Invalid choice.")
