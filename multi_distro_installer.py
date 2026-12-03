@@ -1047,6 +1047,21 @@ def configure_chrony(target: Path, distro_type: str):
         chroot_run(target, ["rc-update", "add", "chronyd", "default"])
 
 
+def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) -> bool:
+    if host_arch != "amd64":
+        return False
+    if distro_type == "debian":
+        chroot_run(target, ["dpkg", "--add-architecture", "i386"])
+        chroot_run(target, ["apt-get", "update"])
+    elif distro_type == "fedora":
+        chroot_run(target, ["dnf", "-y", "install", "glibc.i686", "libgcc.i686"])
+    elif distro_type == "alpine":
+        return False
+    else:
+        raise ValueError(f"Unsupported distribution type for amd64 multiarch: {distro_type}")
+    return True
+
+
 def sign_alpine_kernel(kernel: Path, key: Path, cert: Path):
     signed_kernel = kernel.with_name(f"{kernel.name}.signed")
     try:
@@ -1347,6 +1362,7 @@ def configure_post_chroot(
                 chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
 
         configure_chrony(target, dtype)
+        configure_amd64_multiarch(target, dtype, get_arch_spec()["family"])
         configure_user_zsh(target, uname, int(uid), int(gid))
 
     projects_dir = target / "srv" / "projects"

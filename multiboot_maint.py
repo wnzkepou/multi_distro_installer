@@ -495,6 +495,31 @@ def configure_europe_ntp():
         print(f"Time synchronization configured for {os_id}.")
 
 
+def configure_amd64_multiarch():
+    if installer.get_arch_spec()["family"] != "amd64":
+        print("32-bit x86 multiarch setup is only available on amd64 systems.")
+        return
+
+    distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
+    targets = [
+        (os_id, POOL_MNT / os_id / "@", distro_by_id[os_id]["type"])
+        for os_id in list_installed_os_folders()
+        if os_id in distro_by_id
+    ]
+    if not targets:
+        print("No supported installed systems found.")
+        return
+
+    for os_id, root_dir, distro_type in targets:
+        print(f"Configuring amd64 multiarch support for {os_id}...")
+        with installer.chroot_env(root_dir, mount_run=False, mount_efivars=False):
+            configured = installer.configure_amd64_multiarch(root_dir, distro_type, "amd64")
+        if configured:
+            print(f"Multiarch setup complete for {os_id}.")
+        else:
+            print(f"Skipped multiarch setup for {os_id}.")
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit("Run this maintenance helper as root.")
@@ -514,7 +539,8 @@ def main():
             print("  [8] Install desktop store integrations & RPM Fusion AppStream data")
             print("  [9] Replace Firefox ESR with ExtRepo Firefox on Debian")
             print("  [10] Configure Europe NTP server on installed systems")
-            print("  [11] Exit")
+            print("  [11] Configure amd64 multiarch support")
+            print("  [12] Exit")
 
             choice = input("Select action: ").strip()
             if choice == "1":
@@ -538,6 +564,8 @@ def main():
             elif choice == "10":
                 configure_europe_ntp()
             elif choice == "11":
+                configure_amd64_multiarch()
+            elif choice == "12":
                 break
             else:
                 print("Invalid choice.")
