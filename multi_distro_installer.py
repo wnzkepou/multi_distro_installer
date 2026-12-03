@@ -1984,6 +1984,7 @@ def bootstrap_distro(
             FLATPAK_PACKAGE, SNAPD_PACKAGE, "kernel", "btrfs-progs", "snapper", "libdnf5-plugin-actions",
             "sudo", "akmods", "kmodtool", "openssl", "mokutil",
             "zsh", "git", "curl", "starship", "util-linux-user", "chrony",
+            "bash-completion", "PackageKit-command-not-found",
             f"shim-{sfx}", f"grub2-efi-{sfx}", distro["desktop"],
             *distro.get("software_center_packages", []),
         ] + distro.get("initial_packages", []) + rpmfusion_release_packages + cache_arg
@@ -2053,6 +2054,7 @@ def bootstrap_distro(
                     arch["alpine_efi_pkg"], "swtpm", "virt-install",
                     "kbd", "eudev", "libinput", "xf86-input-libinput",
                     "zsh", "git", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
+                    "bash-completion", "command-not-found",
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),
                 ],
