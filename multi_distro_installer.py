@@ -1834,6 +1834,122 @@ def write_alpine_kernel_hook(target: Path):
     hook_script.chmod(0o755)
 
 
+def write_alpine_akms_signing_support(target: Path):
+    signer = target / "usr" / "local" / "sbin" / "akms-mok-sign"
+    signer.parent.mkdir(parents=True, exist_ok=True)
+    signer.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'kernelver="${1:-}"\n'
+        'if [ "$kernelver" = all ]; then\n'
+        '    for release_file in /usr/share/kernel/*/kernel.release; do\n'
+        '        [ -r "$release_file" ] || continue\n'
+        '        "$0" "$(cat "$release_file")"\n'
+        "    done\n"
+        "    exit 0\n"
+        "fi\n"
+        '[ "$kernelver" ] || { echo "Usage: akms-mok-sign <kernel-release|all>" >&2; exit 2; }\n'
+        'modules_dir="/lib/modules/$kernelver/kernel/extra/akms"\n'
+        'state_dir="/var/lib/akms/$kernelver"\n'
+        'sign_file="/lib/modules/$kernelver/build/scripts/sign-file"\n'
+        'key="/etc/secureboot-mok/MOK.key"\n'
+        'cert="/etc/secureboot-mok/MOK.der"\n'
+        '[ -d "$modules_dir" ] || exit 0\n'
+        '[ -x "$sign_file" ] || { echo "Missing AKMS sign-file tool: $sign_file" >&2; exit 1; }\n'
+        '[ -r "$key" ] && [ -r "$cert" ] || { echo "Missing AKMS MOK signing credentials" >&2; exit 1; }\n'
+        "raw_tmp=\n"
+        "signed_tmp=\n"
+        "cleanup() {\n"
+        '    [ -z "$raw_tmp" ] || rm -f "$raw_tmp"\n'
+        '    [ -z "$signed_tmp" ] || rm -f "$signed_tmp"\n'
+        "}\n"
+        "trap cleanup EXIT\n"
+        "trap 'exit 1' HUP INT TERM\n"
+        "sign_module() {\n"
+        '    module="$1"\n'
+        '    signer="$(modinfo -F signer "$module")"\n'
+        '    [ -z "$signer" ] || return 0\n'
+        '    raw_tmp="$(mktemp)"\n'
+        '    signed_tmp="$(mktemp "$module.signed.XXXXXX")"\n'
+        "    case \"$module\" in\n"
+        '        *.ko) compression=none; cp "$module" "$raw_tmp" ;;\n'
+        '        *.ko.gz) compression=gzip; gzip -dc "$module" > "$raw_tmp" ;;\n'
+        '        *.ko.xz) compression=xz; xz -dc "$module" > "$raw_tmp" ;;\n'
+        '        *.ko.zst) compression=zstd; zstd -q -dc "$module" > "$raw_tmp" ;;\n'
+        '        *) echo "Unsupported AKMS module format: $module" >&2; return 1 ;;\n'
+        "    esac\n"
+        '    "$sign_file" sha256 "$key" "$cert" "$raw_tmp"\n'
+        "    case \"$compression\" in\n"
+        '        none) cp "$raw_tmp" "$signed_tmp" ;;\n'
+        '        gzip) gzip -c "$raw_tmp" > "$signed_tmp" ;;\n'
+        '        xz) xz -c "$raw_tmp" > "$signed_tmp" ;;\n'
+        '        zstd) zstd -q -c "$raw_tmp" > "$signed_tmp" ;;\n'
+        "    esac\n"
+        '    chmod 0644 "$signed_tmp"\n'
+        '    mv -f "$signed_tmp" "$module"\n'
+        "    signed_tmp=\n"
+        '    rm -f "$raw_tmp"\n'
+        "    raw_tmp=\n"
+        "}\n"
+        'for installed in "$state_dir"/*/installed; do\n'
+        '    [ -e "$installed" ] || continue\n'
+        '    module_state="$(readlink -f "$installed")/modules"\n'
+        '    [ -d "$module_state" ] || continue\n'
+        '    for module in "$module_state"/*.ko "$module_state"/*.ko.gz "$module_state"/*.ko.xz "$module_state"/*.ko.zst; do\n'
+        '        [ -f "$module" ] || continue\n'
+        '        sign_module "$module"\n'
+        '        installed_module="$modules_dir/${module##*/}"\n'
+        '        [ -f "$installed_module" ] || { echo "Missing installed AKMS module: $installed_module" >&2; exit 1; }\n'
+        '        cp "$module" "$installed_module"\n'
+        "    done\n"
+        "done\n"
+        'for module in "$modules_dir"/*.ko "$modules_dir"/*.ko.gz "$modules_dir"/*.ko.xz "$modules_dir"/*.ko.zst; do\n'
+        '    [ -f "$module" ] || continue\n'
+        '    sign_module "$module"\n'
+        "done\n"
+    )
+    signer.chmod(0o755)
+
+    akms_conf = target / "etc" / "akms.conf"
+    akms_conf.parent.mkdir(parents=True, exist_ok=True)
+    akms_conf.write_text(
+        'disable_trigger="no"\n'
+        'use_overlayfs="yes"\n'
+        'modules_dest_path="/kernel/extra/akms"\n'
+        'makedepends="build-base"\n'
+    )
+
+    hook = target / "etc" / "kernel-hooks.d" / "30-sign-akms-modules.hook"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        '[ "$#" -ge 2 ] || { echo "Usage: $0 <flavor> <new-version> [<old-version>]" >&2; exit 1; }\n'
+        'flavor="$1"\n'
+        'new_version="$2"\n'
+        '[ "$new_version" ] || exit 0\n'
+        'exec /usr/local/sbin/akms-mok-sign "$new_version-$flavor"\n'
+    )
+    hook.chmod(0o755)
+
+    service = target / "etc" / "init.d" / "akms-mok-signing"
+    service.parent.mkdir(parents=True, exist_ok=True)
+    service.write_text(
+        "#!/sbin/openrc-run\n"
+        'description="Sign AKMS kernel modules with the enrolled MOK"\n'
+        "depend() {\n"
+        "    before modules\n"
+        "}\n"
+        "start() {\n"
+        '    ebegin "Signing AKMS modules"\n'
+        '    if /usr/local/sbin/akms-mok-sign all; then result=0; else result=$?; fi\n'
+        '    eend "$result"\n'
+        '    return "$result"\n'
+        "}\n"
+    )
+    service.chmod(0o755)
+
+
 def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok: dict[str, Path]):
     dtype = distro["type"]
     print(f"--- Configuring Secure Boot Module & Kernel Signing for {distro['name']} ---")
@@ -1852,6 +1968,7 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         shutil.copy2(mok["key"], akmods_priv / "private_key.priv")
         shutil.copy2(mok["der"], akmods_cert / "public_key.der")
         (akmods_priv / "private_key.priv").chmod(0o600)
+        chroot_run(target, ["systemctl", "enable", "akmods.service"])
         for vmlinuz in sorted((target / "boot").glob("vmlinuz-*")):
             tmp_output = vmlinuz.with_suffix(vmlinuz.suffix + ".signed")
             run([
@@ -1917,6 +2034,9 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         if vmlinuz.exists():
             sign_alpine_kernel(vmlinuz, mok["key"], mok["crt"])
         write_alpine_kernel_hook(target)
+        write_alpine_akms_signing_support(target)
+        chroot_run(target, ["rc-update", "add", "akms-mok-signing", "boot"])
+        chroot_run(target, ["/usr/local/sbin/akms-mok-sign", "all"])
 
 
 def configure_post_chroot(
@@ -2383,6 +2503,7 @@ def bootstrap_distro(
                 [
                     "env", "TMPDIR=/var/tmp", "/sbin/apk", "add",
                     "alpine-base", "linux-lts", "kernel-hooks", "btrfs-progs", "openrc", "busybox-openrc",
+                    "akms", "linux-lts-dev", "xz",
                     arch["qemu_system"], "qemu-img", "libvirt-daemon", "libvirt-client",
                     arch["alpine_efi_pkg"], "swtpm", "virt-install",
                     "kbd", "eudev", "libinput", "xf86-input-libinput",
