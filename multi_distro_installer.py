@@ -47,6 +47,35 @@ MSTTCORE_FONTS_RPM_URL = (
 MSTTCORE_FONTS_RPM_SHA256 = "55d7f3a86533225634ff3ea2384b4356d9665a29cc7eeacff16602a1714afbb4"
 FONT_POLICY_MICROSOFT = "microsoft"
 FONT_POLICY_ALTERNATIVES = "alternatives"
+FEDORA_AMD_GPU_PACKAGES = (
+    "amd-gpu-firmware",
+    "mesa-dri-drivers",
+    "mesa-va-drivers",
+    "mesa-vulkan-drivers",
+    "rocm",
+)
+DEBIAN_AMD_GPU_PACKAGES = (
+    "firmware-amd-graphics",
+    "libgl1-mesa-dri",
+    "mesa-va-drivers",
+    "mesa-vulkan-drivers",
+    "hipcc",
+    "libamdhip64-5",
+    "rocm-opencl-icd",
+    "rocminfo",
+    "rocm-smi",
+)
+ALPINE_AMD_GPU_PACKAGES = (
+    "linux-firmware-amdgpu",
+    "mesa-dri-gallium",
+    "mesa-va-gallium",
+    "mesa-vulkan-ati",
+    "hipcc",
+    "libamdhip64",
+    "rocm-opencl-icd",
+    "rocminfo",
+    "rocm-smi",
+)
 ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
 BOX64_RELEASE = "v0.4.4"
@@ -439,6 +468,53 @@ def ensure_fedora_zram(target: Path, arch: dict[str, str], cache_args: list[str]
         ]
     )
     chroot_run(target, package_query)
+
+
+def install_fedora_amd_gpu_support(target: Path, arch: dict[str, str], cache_args: list[str]):
+    print("Installing AMD GPU and available ROCm packages from Fedora repositories.")
+    run(
+        [
+            "dnf", "-y", "--use-host-config", f"--installroot={target}",
+            f"--forcearch={arch['fedora_arch']}", "install", "--skip-unavailable", "--skip-broken",
+            "--from-repo=fedora,updates", *FEDORA_AMD_GPU_PACKAGES, *cache_args,
+        ]
+    )
+
+
+def available_debian_packages(target: Path, candidates: tuple[str, ...]) -> list[str]:
+    available = []
+    unavailable = []
+    for package in candidates:
+        result = chroot_run(target, ["apt-cache", "policy", package], capture_output=True)
+        candidate = next(
+            (
+                line.split(":", 1)[1].strip()
+                for line in (result.stdout or "").splitlines()
+                if line.strip().startswith("Candidate:")
+            ),
+            None,
+        )
+        if candidate and candidate != "(none)":
+            available.append(package)
+        else:
+            unavailable.append(package)
+    if unavailable:
+        print(f"Skipping unavailable Debian AMD/ROCm packages: {', '.join(unavailable)}")
+    return available
+
+
+def available_alpine_packages(target: Path, candidates: tuple[str, ...]) -> list[str]:
+    available = []
+    unavailable = []
+    for package in candidates:
+        result = chroot_run(target, ["/sbin/apk", "search", "-x", package], capture_output=True)
+        if (result.stdout or "").strip():
+            available.append(package)
+        else:
+            unavailable.append(package)
+    if unavailable:
+        print(f"Skipping unavailable Alpine AMD/ROCm packages: {', '.join(unavailable)}")
+    return available
 
 
 def locate_refind_assets() -> tuple[Path | None, Path | None]:
@@ -1268,6 +1344,12 @@ def configure_zram(target: Path, distro_type: str):
         raise ValueError(f"Unsupported distribution type for zram: {distro_type}")
 
 
+def configure_gpu_group_access(target: Path, username: str):
+    for group in ("video", "render"):
+        chroot_run(target, ["groupadd", "-f", group])
+    chroot_run(target, ["usermod", "-aG", "video,render", username])
+
+
 def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) -> bool:
     if host_arch != "amd64":
         return False
@@ -1828,6 +1910,7 @@ def configure_post_chroot(
                 target,
                 ["useradd", "-m", "-u", uid, "-g", gid, "-G", f"{admin_group},libvirt,kvm", "-s", "/bin/bash", uname],
             )
+            configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd)
             sudoers_dropin = target / "etc" / "sudoers.d" / f"10-{admin_group}"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
@@ -1876,6 +1959,7 @@ def configure_post_chroot(
                     "-G", "wheel,video,input,audio,libvirt,kvm", "-s", "/bin/bash", uname,
                 ],
             )
+            configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd)
             sudoers_dropin = target / "etc" / "sudoers.d" / "10-wheel"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
@@ -2147,6 +2231,7 @@ def bootstrap_distro(
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
             ensure_fedora_zram(target, arch, cache_arg)
+            install_fedora_amd_gpu_support(target, arch, cache_arg)
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
             if font_rpm_cache_path is not None:
                 install_fedora_microsoft_fonts(target, font_rpm_cache_path)
@@ -2178,6 +2263,7 @@ def bootstrap_distro(
             ],
         ):
             enable_debian_mozilla_repository(target)
+            debian_amd_gpu_packages = available_debian_packages(target, DEBIAN_AMD_GPU_PACKAGES)
             if font_policy != FONT_POLICY_ALTERNATIVES:
                 chroot_run(
                     target,
@@ -2201,6 +2287,7 @@ def bootstrap_distro(
                     "zram-tools",
                     "bash-completion", "command-not-found",
                     *debian_font_packages,
+                    *debian_amd_gpu_packages,
                     "firefox", distro["desktop"],
                     *distro.get("software_center_packages", []),
                     *distro.get("initial_packages", []),
@@ -2222,6 +2309,8 @@ def bootstrap_distro(
         alpine_apk_cache = package_cache_root / f"alpine_{a_arch}" / "apk"
         prepare_alpine_cache(target, alpine_apk_cache)
         with chroot_env(target, [(alpine_apk_cache, target / "var" / "cache" / "apk")]):
+            chroot_run(target, ["env", "TMPDIR=/var/tmp", "/sbin/apk", "update"])
+            alpine_amd_gpu_packages = available_alpine_packages(target, ALPINE_AMD_GPU_PACKAGES)
             chroot_run(
                 target,
                 [
@@ -2234,6 +2323,7 @@ def bootstrap_distro(
                     "zram-init", "zram-init-openrc",
                     "bash-completion", "command-not-found",
                     "fontconfig", "font-carlito", "font-croscore", "font-noto",
+                    *alpine_amd_gpu_packages,
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),
                 ],
