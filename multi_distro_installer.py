@@ -1113,6 +1113,19 @@ def configure_git(target: Path, username: str, uid: int, gid: int):
     os.chown(target / "home" / username / ".gitconfig", uid, gid)
 
 
+def configure_etckeeper(target: Path, distro_type: str):
+    chroot_run(target, ["etckeeper", "init"])
+    chroot_run(target, ["git", "-C", "/etc", "branch", "-M", "main"])
+    chroot_run(target, ["etckeeper", "commit", "Initial system configuration"])
+
+    if distro_type in ("debian", "fedora"):
+        chroot_run(target, ["systemctl", "enable", "etckeeper.timer"])
+    elif distro_type == "alpine":
+        chroot_run(target, ["rc-update", "add", "crond", "default"])
+    else:
+        raise ValueError(f"Unsupported distribution type for etckeeper: {distro_type}")
+
+
 def configure_chrony(target: Path, distro_type: str):
     if distro_type == "fedora":
         config_path = target / "etc" / "chrony.conf"
@@ -1831,6 +1844,7 @@ def configure_post_chroot(
             configure_arm64_multiarch(target, dtype)
         configure_user_zsh(target, uname, int(uid), int(gid))
         configure_git(target, uname, int(uid), int(gid))
+        configure_etckeeper(target, dtype)
 
     projects_dir = target / "srv" / "projects"
     projects_dir.mkdir(parents=True, exist_ok=True)
@@ -1996,7 +2010,7 @@ def bootstrap_distro(
             "install", "@core", "@virtualization", arch["fedora_efi_pkg"], "swtpm", "swtpm-tools",
             FLATPAK_PACKAGE, SNAPD_PACKAGE, "kernel", "btrfs-progs", "snapper", "libdnf5-plugin-actions",
             "sudo", "akmods", "kmodtool", "openssl", "mokutil",
-            "zsh", "git", "curl", "starship", "util-linux-user", "chrony",
+            "zsh", "git", "etckeeper", "curl", "starship", "util-linux-user", "chrony",
             "bash-completion", "PackageKit-command-not-found",
             f"shim-{sfx}", f"grub2-efi-{sfx}", distro["desktop"],
             *distro.get("software_center_packages", []),
@@ -2035,7 +2049,7 @@ def bootstrap_distro(
                     arch["debian_efi_pkg"], "swtpm", "swtpm-tools", "virt-manager", FLATPAK_PACKAGE,
                     "dkms", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
-                    "mokutil", "sbsigntool", "zsh", "git", "curl", "starship", "chrony",
+                    "mokutil", "sbsigntool", "zsh", "git", "etckeeper", "curl", "starship", "chrony",
                     "bash-completion", "command-not-found",
                     "firefox", distro["desktop"],
                     *distro.get("software_center_packages", []),
@@ -2062,11 +2076,11 @@ def bootstrap_distro(
                 target,
                 [
                     "env", "TMPDIR=/var/tmp", "/sbin/apk", "add",
-                    "alpine-base", "linux-lts", "kernel-hooks", "btrfs-progs", "openrc",
+                    "alpine-base", "linux-lts", "kernel-hooks", "btrfs-progs", "openrc", "busybox-openrc",
                     arch["qemu_system"], "qemu-img", "libvirt-daemon", "libvirt-client",
                     arch["alpine_efi_pkg"], "swtpm", "virt-install",
                     "kbd", "eudev", "libinput", "xf86-input-libinput",
-                    "zsh", "git", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
+                    "zsh", "git", "etckeeper", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
                     "bash-completion", "command-not-found",
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),

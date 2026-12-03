@@ -12,6 +12,7 @@ Designed for developers who frequently hop across Linux distributions (Fedora, D
 - End-to-End UEFI Secure Boot: Chains Microsoft-CA-signed shim → locally MOK-signed rEFInd (`grub<arch>.efi`) + MOK-signed `btrfs_<arch>.efi` → signed kernels. Fedora and Debian support automatic module signing with akmods/DKMS; Alpine re-signs LTS kernel updates through `kernel-hooks`.
 - Fedora RPM Fusion: Enables the official RPM Fusion free/nonfree repositories and installs their AppStream metadata so GNOME Software and Discover can display repository apps.
 - Automated Snapper Baseline & Rollbacks: Fedora and Debian initialize Snapper (`root` config) mapped to `<os_id>/@snapshots` and capture an immediate clean baseline; Fedora also adds DNF5 transaction hooks. Alpine 3.24 does not package Snapper, so its `@snapshots` subvolume remains empty.
+- etckeeper: Installs and initializes Git-backed `/etc` history on Fedora, Debian, and Alpine. Fedora's DNF5 plugin and Debian/APK package hooks track package changes; systemd's daily timer is enabled on Fedora and Debian, and Alpine's daily cron job is enabled through OpenRC.
 - Debian APT Sources: Enables `main`, `contrib`, `non-free`, and `non-free-firmware` for Debian package and security repositories in every install.
 - Flatpak & Flathub: Installs Flatpak on Fedora, Debian, and Alpine, and enables the system-wide Flathub remote for each installation.
 - Snap: Installs `snapd`, enables `snapd.socket`, and configures the `/snap` classic path on Fedora and Debian; maintenance can apply this to existing systems.
