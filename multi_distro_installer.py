@@ -2334,6 +2334,26 @@ def enable_debian_mozilla_repository(target: Path):
     chroot_run(target, ["apt-get", "update"])
 
 
+def enable_fedora_firefox_h264(target: Path):
+    ffmpeg_installed = chroot_run(target, ["rpm", "-q", "ffmpeg"], check=False)
+    if ffmpeg_installed.returncode == 0:
+        return
+
+    ffmpeg_free_installed = chroot_run(target, ["rpm", "-q", "ffmpeg-free"], check=False)
+    if ffmpeg_free_installed.returncode == 0:
+        chroot_run(target, ["dnf", "-y", "swap", "ffmpeg-free", "ffmpeg", "--allowerasing"])
+    else:
+        chroot_run(target, ["dnf", "-y", "install", "ffmpeg", "--allowerasing"])
+
+
+def enable_debian_firefox_h264(target: Path):
+    chroot_run(target, ["apt-get", "update"])
+    chroot_run(
+        target,
+        ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "ffmpeg"],
+    )
+
+
 def configure_extrepo_policies(target: Path):
     config_path = target / "etc" / "extrepo" / "config.yaml"
     if not config_path.is_file():
@@ -2363,7 +2383,7 @@ def configure_extrepo_policies(target: Path):
 def replace_debian_firefox_esr(target: Path):
     chroot_run(
         target,
-        ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "firefox"],
+        ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "firefox", "ffmpeg"],
     )
     chroot_run(
         target,
@@ -2456,6 +2476,7 @@ def bootstrap_distro(
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
+            enable_fedora_firefox_h264(target)
             if font_rpm_cache_path is not None:
                 install_fedora_microsoft_fonts(target, font_rpm_cache_path)
     elif distro["type"] == "debian":

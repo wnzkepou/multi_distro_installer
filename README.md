@@ -21,6 +21,7 @@ Designed for developers who frequently hop across Linux distributions (Fedora, D
 - Snap: Installs `snapd`, enables `snapd.socket`, and configures the `/snap` classic path on Fedora and Debian; maintenance can apply this to existing systems.
 - Desktop Software Stores: Selects GNOME Software or Plasma Discover per desktop, with Flatpak/Snap backends where packaged. Fedora's GNOME Software build includes Flatpak support but does not package its Snap plugin.
 - Debian Firefox: Enables ExtRepo's `contrib` and `non-free` policies in `/etc/extrepo/config.yaml`, then enables the Mozilla repository and installs its `firefox` package on both Debian desktop variants, replacing `firefox-esr`; maintenance can apply the change to existing Debian systems.
+- Firefox H.264 playback: Installs RPM Fusion's full `ffmpeg` build on Fedora (swapping `ffmpeg-free` when present) and Debian's `ffmpeg` package. Alpine does not include Firefox in this installer. Maintenance can configure existing Fedora and Debian systems.
 - Alpine Network: Configures `eth0` for DHCP and enables OpenRC networking at boot so installed Alpine systems have network connectivity.
 - Zsh, Zinit & Starship: Installs and configures a fast Zsh setup for the developer account on Fedora, Debian, and Alpine, with setup steps for macOS and MSYS2.
 - NTP: Configures Chrony to use `europe.pool.ntp.org` on Fedora, Debian, and Alpine, and enables it at boot; maintenance can update existing systems.
@@ -157,6 +158,7 @@ sudo ./multiboot_maint.py
 10. Configure Europe NTP server: Installs/enables Chrony and sets `europe.pool.ntp.org` on every installed supported system.
 11. Configure x86 compatibility for this architecture: Enables Debian `i386` with native-package filtering on amd64; on arm64 it configures Box64, binfmt, Debian Box86/foreign architectures, and available matching compatibility libraries. Alpine cannot install foreign-architecture packages.
 12. Verify Box64 binfmt support on this system: Executes minimal x86_64 and 32-bit x86 ELF smoke tests through the active kernel handlers; run after rebooting into a configured arm64 system.
+13. Enable Firefox H.264 playback: Installs Fedora's RPM Fusion `ffmpeg` or Debian's `ffmpeg` package on existing installations.
 
 ### 4. Windows 11 KVM Guest Provisioning (arm64 & amd64)
 

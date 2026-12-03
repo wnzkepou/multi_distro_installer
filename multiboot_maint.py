@@ -467,6 +467,27 @@ def install_firefox_from_extrepo_for_debian():
         print(f"ExtRepo Firefox configured for {os_id}.")
 
 
+def enable_firefox_h264():
+    distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
+    targets = [
+        (os_id, POOL_MNT / os_id / "@", distro_by_id[os_id]["type"])
+        for os_id in list_installed_os_folders()
+        if os_id in distro_by_id and distro_by_id[os_id]["type"] in ("fedora", "debian")
+    ]
+    if not targets:
+        print("No installed Fedora or Debian systems found.")
+        return
+
+    for os_id, root_dir, distro_type in targets:
+        print(f"Enabling Firefox H.264 playback for {os_id}...")
+        with installer.chroot_env(root_dir, mount_run=False, mount_efivars=False):
+            if distro_type == "fedora":
+                installer.enable_fedora_firefox_h264(root_dir)
+            else:
+                installer.enable_debian_firefox_h264(root_dir)
+        print(f"Firefox H.264 codec support configured for {os_id}.")
+
+
 def configure_europe_ntp():
     distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
     targets = [
@@ -554,7 +575,8 @@ def main():
             print("  [10] Configure Europe NTP server on installed systems")
             print("  [11] Configure x86 compatibility for this architecture")
             print("  [12] Verify Box64 binfmt support on this system")
-            print("  [13] Exit")
+            print("  [13] Enable Firefox H.264 playback on Fedora and Debian")
+            print("  [14] Exit")
 
             choice = input("Select action: ").strip()
             if choice == "1":
@@ -582,6 +604,8 @@ def main():
             elif choice == "12":
                 verify_box64_binfmt()
             elif choice == "13":
+                enable_firefox_h264()
+            elif choice == "14":
                 break
             else:
                 print("Invalid choice.")
