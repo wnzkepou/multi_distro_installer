@@ -52,16 +52,23 @@ FEDORA_AMD_GPU_PACKAGES = (
     "mesa-dri-drivers",
     "mesa-va-drivers",
     "mesa-vulkan-drivers",
-    "rocm",
-    "rocm-devel",
 )
+FEDORA_ROCM_PACKAGES = ("rocm",)
+FEDORA_ROCM_DEV_PACKAGES = ("rocm-devel",)
 DEBIAN_AMD_GPU_PACKAGES = (
     "firmware-amd-graphics",
     "libgl1-mesa-dri",
     "mesa-va-drivers",
     "mesa-vulkan-drivers",
-    "hipcc",
+)
+DEBIAN_ROCM_PACKAGES = (
     "libamdhip64-5",
+    "rocm-opencl-icd",
+    "rocminfo",
+    "rocm-smi",
+)
+DEBIAN_ROCM_DEV_PACKAGES = (
+    "hipcc",
     "libamdhip64-dev",
     "librocblas-dev",
     "libhipblas-dev",
@@ -70,21 +77,20 @@ DEBIAN_AMD_GPU_PACKAGES = (
     "libhipfft-dev",
     "librccl-dev",
     "librocrand-dev",
-    "rocm-opencl-icd",
-    "rocminfo",
-    "rocm-smi",
 )
 ALPINE_AMD_GPU_PACKAGES = (
     "linux-firmware-amdgpu",
     "mesa-dri-gallium",
     "mesa-va-gallium",
     "mesa-vulkan-ati",
-    "hipcc",
+)
+ALPINE_ROCM_PACKAGES = (
     "libamdhip64",
     "rocm-opencl-icd",
     "rocminfo",
     "rocm-smi",
 )
+ALPINE_ROCM_DEV_PACKAGES = ("hipcc",)
 ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
 BOX64_RELEASE = "v0.4.4"
@@ -479,13 +485,24 @@ def ensure_fedora_zram(target: Path, arch: dict[str, str], cache_args: list[str]
     chroot_run(target, package_query)
 
 
-def install_fedora_amd_gpu_support(target: Path, arch: dict[str, str], cache_args: list[str]):
-    print("Installing AMD GPU and available ROCm runtime/development packages from Fedora repositories.")
+def install_fedora_amd_gpu_support(
+    target: Path,
+    arch: dict[str, str],
+    cache_args: list[str],
+    install_rocm: bool,
+    install_rocm_dev: bool,
+):
+    packages = list(FEDORA_AMD_GPU_PACKAGES)
+    if install_rocm:
+        packages.extend(FEDORA_ROCM_PACKAGES)
+        if install_rocm_dev:
+            packages.extend(FEDORA_ROCM_DEV_PACKAGES)
+    print("Installing AMD GPU graphics packages and selected ROCm packages from Fedora repositories.")
     run(
         [
             "dnf", "-y", "--use-host-config", f"--installroot={target}",
             f"--forcearch={arch['fedora_arch']}", "install", "--skip-unavailable", "--skip-broken",
-            "--from-repo=fedora,updates", *FEDORA_AMD_GPU_PACKAGES, *cache_args,
+            "--from-repo=fedora,updates", *packages, *cache_args,
         ]
     )
 
@@ -946,6 +963,25 @@ def select_font_policy() -> str:
         if choice == "2":
             return FONT_POLICY_ALTERNATIVES
         print("Invalid selection. Choose 1 or 2.")
+
+
+def select_rocm_options() -> tuple[bool, bool]:
+    print("\n--- ROCm Compute Support ---")
+    while True:
+        choice = input("Install ROCm runtime support where available? [y/N]: ").strip().lower()
+        if choice in ("", "n", "no"):
+            return False, False
+        if choice in ("y", "yes"):
+            break
+        print("Please answer yes or no.")
+
+    while True:
+        choice = input("Also install ROCm development support (HIP compiler and headers)? [y/N]: ").strip().lower()
+        if choice in ("", "n", "no"):
+            return True, False
+        if choice in ("y", "yes"):
+            return True, True
+        print("Please answer yes or no.")
 
 
 def ensure_shared_subvolumes(top_mnt: Path):
@@ -2180,6 +2216,8 @@ def bootstrap_distro(
     user_cfg: dict,
     mok: dict[str, Path],
     font_policy: str,
+    install_rocm: bool,
+    install_rocm_dev: bool,
 ) -> dict:
     arch = get_arch_spec()
     sfx = arch["efi_suffix"]
@@ -2248,7 +2286,7 @@ def bootstrap_distro(
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
             ensure_fedora_zram(target, arch, cache_arg)
-            install_fedora_amd_gpu_support(target, arch, cache_arg)
+            install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
             if font_rpm_cache_path is not None:
                 install_fedora_microsoft_fonts(target, font_rpm_cache_path)
@@ -2281,6 +2319,11 @@ def bootstrap_distro(
         ):
             enable_debian_mozilla_repository(target)
             debian_amd_gpu_packages = available_debian_packages(target, DEBIAN_AMD_GPU_PACKAGES)
+            if install_rocm:
+                debian_rocm_packages: tuple[str, ...] = DEBIAN_ROCM_PACKAGES
+                if install_rocm_dev:
+                    debian_rocm_packages += DEBIAN_ROCM_DEV_PACKAGES
+                debian_amd_gpu_packages.extend(available_debian_packages(target, debian_rocm_packages))
             if font_policy != FONT_POLICY_ALTERNATIVES:
                 chroot_run(
                     target,
@@ -2328,6 +2371,11 @@ def bootstrap_distro(
         with chroot_env(target, [(alpine_apk_cache, target / "var" / "cache" / "apk")]):
             chroot_run(target, ["env", "TMPDIR=/var/tmp", "/sbin/apk", "update"])
             alpine_amd_gpu_packages = available_alpine_packages(target, ALPINE_AMD_GPU_PACKAGES)
+            if install_rocm:
+                alpine_rocm_packages: tuple[str, ...] = ALPINE_ROCM_PACKAGES
+                if install_rocm_dev:
+                    alpine_rocm_packages += ALPINE_ROCM_DEV_PACKAGES
+                alpine_amd_gpu_packages.extend(available_alpine_packages(target, alpine_rocm_packages))
             chroot_run(
                 target,
                 [
@@ -2618,6 +2666,7 @@ def main():
     prepare_installer_cache()
     preflight_check()
     font_policy = select_font_policy()
+    install_rocm, install_rocm_dev = select_rocm_options()
     disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
     check_and_wipe_disk(disk)
     selected_distros = select_distros(single_mode=False)
@@ -2628,7 +2677,9 @@ def main():
     boot_entries = []
 
     for distro in selected_distros:
-        entry = bootstrap_distro(p_efi, p_boot, p_btrfs, distro, user_cfg, mok, font_policy)
+        entry = bootstrap_distro(
+            p_efi, p_boot, p_btrfs, distro, user_cfg, mok, font_policy, install_rocm, install_rocm_dev
+        )
         boot_entries.append(entry)
 
     setup_refind_and_shim(disk, p_efi, p_boot, p_btrfs, boot_entries, mok, user_cfg)
