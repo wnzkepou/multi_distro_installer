@@ -683,7 +683,8 @@ def preflight_check():
                 dnf_cache.mkdir(parents=True, exist_ok=True)
                 pkgs = sorted({tool_packages[t][0] for t in missing_tools})
                 run([
-                    "dnf", "-y", f"--setopt=cachedir={dnf_cache}", "--setopt=keepcache=True",
+                    "dnf", "-y", "--setopt=max_parallel_downloads=10",
+                    f"--setopt=cachedir={dnf_cache}", "--setopt=keepcache=True",
                     "install", *pkgs,
                 ])
             elif shutil.which("apt-get"):
@@ -1056,6 +1057,46 @@ def prepare_fedora_installroot(target_root: Path):
         passwd_file.write_text("root:x:0:0:root:/root:/bin/bash\n")
     if not group_file.exists():
         group_file.write_text("root:x:0:\n")
+
+
+def configure_fedora_dnf(target_root: Path):
+    dnf_conf = target_root / "etc" / "dnf" / "dnf.conf"
+    dnf_conf.parent.mkdir(parents=True, exist_ok=True)
+    lines = dnf_conf.read_text().splitlines() if dnf_conf.exists() else []
+    main_start = next(
+        (index for index, line in enumerate(lines) if line.strip().lower() == "[main]"),
+        None,
+    )
+    if main_start is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.extend(["[main]", "max_parallel_downloads=10", "keepcache=True"])
+    else:
+        main_end = next(
+            (
+                index
+                for index in range(main_start + 1, len(lines))
+                if lines[index].strip().startswith("[") and lines[index].strip().endswith("]")
+            ),
+            len(lines),
+        )
+        options = {"max_parallel_downloads": "10", "keepcache": "True"}
+        for key, value in options.items():
+            matching_lines = [
+                index
+                for index in range(main_start + 1, main_end)
+                if lines[index].split("=", 1)[0].strip().lower() == key
+                and "=" in lines[index]
+            ]
+            if matching_lines:
+                lines[matching_lines[0]] = f"{key}={value}"
+                for index in reversed(matching_lines[1:]):
+                    del lines[index]
+                    main_end -= 1
+            else:
+                lines.insert(main_end, f"{key}={value}")
+                main_end += 1
+    dnf_conf.write_text("\n".join(lines).rstrip() + "\n")
 
 
 def prepare_alpine_cache(target_root: Path, cache_dir: Path):
@@ -2384,7 +2425,11 @@ def bootstrap_distro(
         prepare_fedora_installroot(target)
         fedora_cache = package_cache_root / f"fedora_{arch['fedora_arch']}"
         fedora_cache.mkdir(parents=True, exist_ok=True)
-        cache_arg = ["--setopt=keepcache=True", f"--setopt=cachedir={fedora_cache}"]
+        cache_arg = [
+            "--setopt=max_parallel_downloads=10",
+            "--setopt=keepcache=True",
+            f"--setopt=cachedir={fedora_cache}",
+        ]
         rpmfusion_release_packages = get_rpmfusion_release_packages()
         font_rpm_cache_path = None
         if font_policy == FONT_POLICY_MICROSOFT:
@@ -2407,6 +2452,7 @@ def bootstrap_distro(
         ] + distro.get("initial_packages", []) + rpmfusion_release_packages + cache_arg
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
+            configure_fedora_dnf(target)
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
