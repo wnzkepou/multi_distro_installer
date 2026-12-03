@@ -2022,6 +2022,7 @@ def bootstrap_distro(
                     "dkms", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
                     "mokutil", "sbsigntool", "zsh", "git", "curl", "starship", "chrony",
+                    "bash-completion", "command-not-found",
                     "firefox", distro["desktop"],
                     *distro.get("software_center_packages", []),
                     *distro.get("initial_packages", []),
