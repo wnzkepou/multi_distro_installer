@@ -1240,10 +1240,16 @@ def generate_fstab(target_root: Path, p_efi: str, p_boot: str, p_btrfs: str, dis
     fstab_path.write_text("\n".join(lines) + "\n")
 
 
-def configure_distrobox(target_root: Path, distro: DistroConfig, p_btrfs: str):
+def configure_distrobox(
+    target_root: Path,
+    distro: DistroConfig,
+    p_btrfs: str,
+    initial_username: str,
+):
     multiboot_dir = target_root / "etc" / "multiboot"
     multiboot_dir.mkdir(parents=True, exist_ok=True)
     (multiboot_dir / "os-id").write_text(f"{distro['id']}\n", encoding="utf-8")
+    (multiboot_dir / "initial-user").write_text(f"{initial_username}\n", encoding="utf-8")
 
     script_source = Path(__file__).resolve().with_name("multiboot_distrobox.sh")
     if not script_source.is_file():
@@ -1275,11 +1281,32 @@ def initial_username_from_target(target: Path) -> str:
     passwd_path = target / "etc" / "passwd"
     if not passwd_path.is_file():
         raise FileNotFoundError(f"Target passwd database not found: {passwd_path}")
-    for line in passwd_path.read_text(encoding="utf-8").splitlines():
+    passwd_lines = passwd_path.read_text(encoding="utf-8").splitlines()
+    initial_user_path = target / "etc" / "multiboot" / "initial-user"
+    if initial_user_path.is_file():
+        username = initial_user_path.read_text(encoding="utf-8").strip()
+        if any(line.split(":", 1)[0] == username for line in passwd_lines):
+            return username
+        raise RuntimeError(f"Initial user '{username}' is missing from {passwd_path}")
+
+    home_root = target.parent / "@home"
+    candidates = []
+    for line in passwd_lines:
         fields = line.split(":")
-        if len(fields) >= 3 and fields[2] == "1000":
-            return fields[0]
-    raise RuntimeError(f"No initial user with UID 1000 found in {passwd_path}")
+        if len(fields) < 7 or not fields[2].isdigit() or fields[2] == "0":
+            continue
+        username, home, shell = fields[0], fields[5], fields[6]
+        if home != f"/home/{username}" or shell in ("/bin/false", "/sbin/nologin", "/usr/sbin/nologin"):
+            continue
+        if (home_root / username).is_dir():
+            candidates.append(username)
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise RuntimeError(f"No initial user home found under {home_root} for {passwd_path}")
+    raise RuntimeError(
+        f"Multiple user homes found under {home_root}; set {initial_user_path} to the initial username"
+    )
 
 
 def configure_rootless_podman_subids(target: Path, username: str):
@@ -2701,7 +2728,7 @@ def bootstrap_distro(
     chroot_run(target, ["fc-cache", "-f"])
     generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
-    configure_distrobox(target, distro, p_btrfs)
+    configure_distrobox(target, distro, p_btrfs, user_cfg["username"])
 
     boot_dir = target / "boot"
     kernel_file = ""

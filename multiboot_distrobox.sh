@@ -141,9 +141,33 @@ target_container() {
     validate_target_os "$1" image
     use_installed_home="$2"
     if [ "$use_installed_home" -eq 1 ]; then
-        target_username="$(awk -F: '$3 == 1000 { print $1; exit }' "$target_os_root/etc/passwd")"
+        initial_user_file="$target_os_root/etc/multiboot/initial-user"
+        [ -r "$initial_user_file" ] || {
+            echo "Initial-user metadata is missing for '$target_os_id'; run Distrobox setup from maintenance." >&2
+            exit 1
+        }
+        target_username="$(cat "$initial_user_file")"
         [ "$target_username" ] || {
-            echo "Could not find the initial user (UID 1000) in '$target_os_id'." >&2
+            echo "Initial-user metadata is empty for '$target_os_id'." >&2
+            exit 1
+        }
+        case "$target_username" in
+            ""|.|..|*[!A-Za-z0-9_.-]*)
+                echo "Invalid initial username in '$target_os_id'." >&2
+                exit 1
+                ;;
+        esac
+        target_uid="$(awk -F: -v username="$target_username" '$1 == username { print $3; exit }' "$target_os_root/etc/passwd")"
+        case "$target_uid" in
+            0|*[!0-9]*|"")
+                echo "Initial user '$target_username' is missing from '$target_os_id'." >&2
+                exit 1
+                ;;
+        esac
+        host_uid="$(id -u)"
+        [ "$target_uid" = "$host_uid" ] || {
+            echo "Cannot mount '$target_username' home (UID $target_uid) in rootless Distrobox: host UID is $host_uid." >&2
+            echo "Use the default host home or make the UID values match." >&2
             exit 1
         }
         target_home="$pool_mount/$target_os_id/@home/$target_username"
