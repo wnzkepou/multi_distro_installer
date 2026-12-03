@@ -20,7 +20,7 @@ Designed for developers who frequently hop across Linux distributions (Fedora, D
 - Alpine Network: Configures `eth0` for DHCP and enables OpenRC networking at boot so installed Alpine systems have network connectivity.
 - Zsh, Zinit & Starship: Installs and configures a fast Zsh setup for the developer account on Fedora, Debian, and Alpine, with setup steps for macOS and MSYS2.
 - NTP: Configures Chrony to use `europe.pool.ntp.org` on Fedora, Debian, and Alpine, and enables it at boot; maintenance can update existing systems.
-- amd64 Multiarch: Enables Debian's `i386` architecture and Fedora's `i686` runtime libraries on amd64 systems; Alpine is skipped.
+- amd64 Multiarch: Enables Debian's `i386` architecture and installs common C/C++, compression, terminal, X11/OpenGL, audio, and font compatibility libraries only when their amd64 counterparts are installed; Fedora applies the same check for `i686` packages. Alpine is skipped.
 - Alpine Community Repository: Enables the Community repository before package installation for both Alpine variants.
 - Alpine XFCE: Installs X.Org, LightDM's OpenRC service, `elogind`, and D-Bus; enables the services LightDM needs to start a graphical session.
 - Alpine Kernel Updates: Installs `kernel-hooks` and signs updated LTS kernels with the enrolled MOK; the maintenance helper can repair an unsigned kernel after `setup-alpine`.
@@ -150,7 +150,7 @@ sudo ./multiboot_maint.py
 8. Install Desktop Store Integrations: Installs the selected GNOME Software or Plasma Discover package and available Snap/Flatpak backends; for Fedora, also installs RPM Fusion AppStream metadata.
 9. Replace Firefox ESR with ExtRepo Firefox: Enables the `contrib` and `non-free` ExtRepo policies and Mozilla source, installs `firefox`, and removes `firefox-esr` for every installed Debian system.
 10. Configure Europe NTP server: Installs/enables Chrony and sets `europe.pool.ntp.org` on every installed supported system.
-11. Configure amd64 multiarch support: Enables Debian `i386` packages and installs Fedora `i686` runtime libraries; skips Alpine.
+11. Configure amd64 multiarch support: Enables Debian `i386` and installs compatible libraries only when their native-architecture counterparts are installed; skips Alpine.
 
 ### 4. Windows 11 KVM Guest Provisioning (arm64 & amd64)
 

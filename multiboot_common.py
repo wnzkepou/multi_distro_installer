@@ -98,6 +98,7 @@ def run_command(
     cmd: Sequence[str | PathLike[str]],
     check: bool = True,
     input_text: str | None = None,
+    capture_output: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     print(f"[EXEC] {' '.join(map(str, cmd))}")
-    return subprocess.run(cmd, check=check, text=True, input=input_text)
+    return subprocess.run(cmd, check=check, text=True, input=input_text, capture_output=capture_output)

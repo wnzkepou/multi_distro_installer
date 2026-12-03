@@ -41,6 +41,48 @@ ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
 EFI_PARTITION_END_MIB = 1025
 BOOT_PARTITION_END_MIB = 5121
+DEBIAN_I386_COMPAT_PACKAGES = [
+    "libc6:i386",
+    "libgcc-s1:i386",
+    "libstdc++6:i386",
+    "zlib1g:i386",
+    "libncurses6:i386",
+    "libtinfo6:i386",
+    "libx11-6:i386",
+    "libxext6:i386",
+    "libxrender1:i386",
+    "libxrandr2:i386",
+    "libxfixes3:i386",
+    "libxi6:i386",
+    "libxcursor1:i386",
+    "libxinerama1:i386",
+    "libgl1:i386",
+    "libglx-mesa0:i386",
+    "libasound2t64:i386",
+    "libpulse0:i386",
+    "libfontconfig1:i386",
+    "libfreetype6:i386",
+]
+FEDORA_I686_COMPAT_PACKAGES = [
+    "glibc.i686",
+    "libgcc.i686",
+    "libstdc++.i686",
+    "zlib-ng-compat.i686",
+    "ncurses-libs.i686",
+    "libX11.i686",
+    "libXext.i686",
+    "libXrender.i686",
+    "libXrandr.i686",
+    "libXfixes.i686",
+    "libXi.i686",
+    "libXcursor.i686",
+    "libXinerama.i686",
+    "mesa-libGL.i686",
+    "alsa-lib.i686",
+    "pulseaudio-libs.i686",
+    "fontconfig.i686",
+    "freetype.i686",
+]
 
 
 class DistroConfig(TypedDict):
@@ -538,8 +580,19 @@ def chroot_env(
             run(["umount", "-l", str(dst)], check=False)
 
 
-def chroot_run(target: Path, cmd: list, input_text: str | None = None, check: bool = True):
-    return run(["chroot", str(target), *map(str, cmd)], check=check, input_text=input_text)
+def chroot_run(
+    target: Path,
+    cmd: list,
+    input_text: str | None = None,
+    check: bool = True,
+    capture_output: bool = False,
+):
+    return run(
+        ["chroot", str(target), *map(str, cmd)],
+        check=check,
+        input_text=input_text,
+        capture_output=capture_output,
+    )
 
 
 def get_part_path(disk: str, part_num: int) -> str:
@@ -1053,8 +1106,39 @@ def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) ->
     if distro_type == "debian":
         chroot_run(target, ["dpkg", "--add-architecture", "i386"])
         chroot_run(target, ["apt-get", "update"])
+        result = chroot_run(
+            target,
+            ["dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Package}:${Architecture}\\n"],
+            capture_output=True,
+        )
+        installed_packages = {
+            fields[1]
+            for line in (result.stdout or "").splitlines()
+            if len(fields := line.split(maxsplit=1)) == 2 and len(fields[0]) > 1 and fields[0][1] == "i"
+        }
+        compatible_packages = [
+            package
+            for package in DEBIAN_I386_COMPAT_PACKAGES
+            if f"{package.removesuffix(':i386')}:amd64" in installed_packages
+        ]
+        if compatible_packages:
+            chroot_run(
+                target,
+                [
+                    "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
+                    *compatible_packages,
+                ],
+            )
     elif distro_type == "fedora":
-        chroot_run(target, ["dnf", "-y", "install", "glibc.i686", "libgcc.i686"])
+        result = chroot_run(target, ["rpm", "-qa", "--qf", "%{NAME}.%{ARCH}\\n"], capture_output=True)
+        installed_packages = set((result.stdout or "").splitlines())
+        compatible_packages = [
+            package
+            for package in FEDORA_I686_COMPAT_PACKAGES
+            if f"{package.removesuffix('.i686')}.x86_64" in installed_packages
+        ]
+        if compatible_packages:
+            chroot_run(target, ["dnf", "-y", "install", *compatible_packages])
     elif distro_type == "alpine":
         return False
     else:
