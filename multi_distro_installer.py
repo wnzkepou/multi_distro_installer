@@ -57,6 +57,7 @@ FEDORA_ROCM_PACKAGES = ("rocm",)
 FEDORA_ROCM_DEV_PACKAGES = ("rocm-devel",)
 DEBIAN_AMD_GPU_PACKAGES = (
     "firmware-amd-graphics",
+    "firmware-misc-nonfree",
     "libgl1-mesa-dri",
     "mesa-va-drivers",
     "mesa-vulkan-drivers",
@@ -1883,6 +1884,7 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         dkms_conf.write_text(
             'mok_signing_key="/var/lib/shim-signed/mok/MOK.priv"\n'
             'mok_certificate="/var/lib/shim-signed/mok/MOK.der"\n'
+            'autoinstall_all_kernels="yes"\n'
         )
         for vmlinuz in sorted((target / "boot").glob("vmlinuz-*")):
             tmp_output = vmlinuz.with_suffix(vmlinuz.suffix + ".signed")
@@ -2341,7 +2343,7 @@ def bootstrap_distro(
                     "sudo",
                     arch["debian_qemu_pkg"], "libvirt-daemon-system", "libvirt-clients",
                     arch["debian_efi_pkg"], "swtpm", "swtpm-tools", "virt-manager", FLATPAK_PACKAGE,
-                    "dkms", f"linux-headers-{arch['debian_arch']}", "shim-signed",
+                    "dkms", "build-essential", f"linux-headers-{arch['debian_arch']}", "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
                     "mokutil", "sbsigntool", "zsh", "git", "etckeeper", "curl", "starship", "chrony",
                     "zram-tools",
