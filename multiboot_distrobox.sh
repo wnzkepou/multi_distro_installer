@@ -1,7 +1,6 @@
 #!/bin/sh
 set -eu
 
-current_os_file="/etc/multiboot/os-id"
 pool_mount="/mnt/multiboot-pool"
 projects_dir="/srv/projects"
 
@@ -28,12 +27,6 @@ if [ "$(id -u)" -eq 0 ]; then
     echo "Run multiboot-distrobox as the initial user, not root." >&2
     exit 1
 fi
-
-if [ ! -r "$current_os_file" ]; then
-    echo "Missing current OS identity. Run the Distrobox setup maintenance action first." >&2
-    exit 1
-fi
-current_os_id="$(cat "$current_os_file")"
 
 ensure_pool_mounted() {
     if ! awk -v mount="$pool_mount" '$2 == mount { found=1 } END { exit !found }' /proc/mounts; then
@@ -77,14 +70,13 @@ list_targets() {
         [ -d "$os_root" ] || continue
         os_id="${os_root%/@}"
         os_id="${os_id##*/}"
-        [ "$os_id" != "$current_os_id" ] || continue
         if os_image "$os_id"; then
             printf '  %-18s %s (%s)\n' "$os_id" "$family" "$image"
             found=1
         fi
     done
     if [ "$found" -eq 0 ]; then
-        printf 'No other installed supported OS is available in the pool.\n'
+        printf 'No installed supported OS is available in the pool.\n'
     fi
 }
 
@@ -96,10 +88,6 @@ validate_target_os() {
             exit 2
             ;;
     esac
-    [ "$target_os_id" != "$current_os_id" ] || {
-        echo "Refusing to run the currently booted OS '$current_os_id' in a container." >&2
-        exit 1
-    }
     os_image "$target_os_id" || {
         echo "OS '$target_os_id' is not an installed supported OS in the pool." >&2
         exit 1

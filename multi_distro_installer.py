@@ -1240,12 +1240,7 @@ def generate_fstab(target_root: Path, p_efi: str, p_boot: str, p_btrfs: str, dis
     fstab_path.write_text("\n".join(lines) + "\n")
 
 
-def configure_distrobox(target_root: Path, distro: DistroConfig, p_btrfs: str):
-    os_id = distro["id"]
-    multiboot_dir = target_root / "etc" / "multiboot"
-    multiboot_dir.mkdir(parents=True, exist_ok=True)
-    (multiboot_dir / "os-id").write_text(f"{os_id}\n", encoding="utf-8")
-
+def configure_distrobox(target_root: Path, p_btrfs: str):
     script_source = Path(__file__).resolve().with_name("multiboot_distrobox.sh")
     if not script_source.is_file():
         raise FileNotFoundError(f"MultiBoot Distrobox launcher not found: {script_source}")
@@ -2702,7 +2697,7 @@ def bootstrap_distro(
     chroot_run(target, ["fc-cache", "-f"])
     generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
-    configure_distrobox(target, distro, p_btrfs)
+    configure_distrobox(target, p_btrfs)
 
     boot_dir = target / "boot"
     kernel_file = ""
