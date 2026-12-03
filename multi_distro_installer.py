@@ -819,7 +819,7 @@ def generate_local_mok() -> dict[str, Path]:
             "openssl", "req", "-newkey", "rsa:2048", "-nodes",
             "-keyout", str(mok_key),
             "-new", "-x509", "-sha256", "-days", "3650",
-            "-subj", "/CN=Local MultiBoot Developer MOK/",
+            "-subj", "/CN=Local MultiBoot MOK/",
             "-out", str(mok_crt),
         ])
         run(["openssl", "x509", "-outform", "DER", "-in", str(mok_crt), "-out", str(mok_der)])

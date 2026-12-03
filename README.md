@@ -1,8 +1,8 @@
 
-Multi-Distro Btrfs Developer Workstation & KVM Bootstrapper (arm64 & amd64)
+Multi-Distro Btrfs Installer & KVM Provisioner (arm64 & amd64)
 
-An automated Python installation, maintenance, and virtualization toolkit for building a dual-architecture (arm64/aarch64 and amd64/x86_64) multi-distro developer workstation on a single Btrfs storage pool.
-Designed for developers who frequently hop across Linux distributions (Fedora, Debian, Alpine) and standard libraries (glibc ↔ musl) while keeping source code, OCI containers, and Windows 11 KVM virtual machines completely isolated from OS rollbacks and reinstalls.
+An automated Python installer, maintenance, and virtualization toolkit for building a dual-architecture (arm64/aarch64 and amd64/x86_64) multi-distro system on a single Btrfs storage pool.
+Designed for users who frequently switch across Linux distributions (Fedora, Debian, Alpine) and standard libraries (glibc ↔ musl) while keeping source code, OCI containers, and Windows 11 KVM virtual machines completely isolated from OS rollbacks and reinstalls.
 
 ## Key Features
 
