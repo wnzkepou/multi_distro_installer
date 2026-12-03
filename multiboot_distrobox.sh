@@ -1,14 +1,15 @@
 #!/bin/sh
 set -eu
 
+current_os_file="/etc/multiboot/os-id"
 pool_mount="/mnt/multiboot-pool"
 projects_dir="/srv/projects"
 
 usage() {
     printf '%s\n' \
         "Usage:" \
-        "  multiboot-distrobox list" \
-        "  multiboot-distrobox enter <installed-os-id> [--installed-home] [-- command [args...]]" \
+        "  multiboot-distrobox list [--live-root]" \
+        "  multiboot-distrobox enter <installed-os-id> [--live-root | --installed-home] [-- command [args...]]" \
         "  multiboot-distrobox remove <installed-os-id>"
 }
 
@@ -27,6 +28,16 @@ if [ "$(id -u)" -eq 0 ]; then
     echo "Run multiboot-distrobox as the initial user, not root." >&2
     exit 1
 fi
+
+if [ ! -r "$current_os_file" ]; then
+    echo "Missing current OS identity. Run the Distrobox setup maintenance action first." >&2
+    exit 1
+fi
+current_os_id="$(cat "$current_os_file")"
+[ "$current_os_id" ] || {
+    echo "Current OS identity is empty. Run the Distrobox setup maintenance action again." >&2
+    exit 1
+}
 
 ensure_pool_mounted() {
     if ! awk -v mount="$pool_mount" '$2 == mount { found=1 } END { exit !found }' /proc/mounts; then
@@ -64,27 +75,58 @@ os_image() {
 }
 
 list_targets() {
+    live_root_listing="$1"
     ensure_pool_mounted
     found=0
     for os_root in "$pool_mount"/*/@; do
         [ -d "$os_root" ] || continue
         os_id="${os_root%/@}"
         os_id="${os_id##*/}"
+        if [ "$live_root_listing" -eq 1 ] && [ "$os_id" = "$current_os_id" ]; then
+            continue
+        fi
         if os_image "$os_id"; then
-            printf '  %-18s %s (%s)\n' "$os_id" "$family" "$image"
+            if [ "$live_root_listing" -eq 1 ]; then
+                printf '  %-18s %s (installed root; write-through)\n' "$os_id" "$family"
+            else
+                printf '  %-18s %s (%s)\n' "$os_id" "$family" "$image"
+            fi
             found=1
         fi
     done
     if [ "$found" -eq 0 ]; then
-        printf 'No installed supported OS is available in the pool.\n'
+        if [ "$live_root_listing" -eq 1 ]; then
+            printf 'No other installed supported OS is available in the pool.\n'
+        else
+            printf 'No installed supported OS is available in the pool.\n'
+        fi
     fi
 }
 
-validate_target_os() {
+validate_os_id() {
     target_os_id="$1"
     case "$target_os_id" in
         ""|*[!A-Za-z0-9_-]*)
             echo "Invalid installed OS ID: $target_os_id" >&2
+            exit 2
+            ;;
+    esac
+}
+
+validate_target_os() {
+    validate_os_id "$1"
+    target_mode="$2"
+    case "$target_mode" in
+        image) ;;
+        live)
+            [ "$target_os_id" != "$current_os_id" ] || {
+                echo "Live-root mode cannot target the currently booted OS." >&2
+                exit 1
+            }
+            ;;
+        any) ;;
+        *)
+            echo "Invalid target validation mode: $target_mode" >&2
             exit 2
             ;;
     esac
@@ -96,7 +138,7 @@ validate_target_os() {
 }
 
 target_container() {
-    validate_target_os "$1"
+    validate_target_os "$1" image
     use_installed_home="$2"
     if [ "$use_installed_home" -eq 1 ]; then
         target_username="$(awk -F: '$3 == 1000 { print $1; exit }' "$target_os_root/etc/passwd")"
@@ -112,6 +154,88 @@ target_container() {
         container_name="multiboot-$target_os_id-installed-home"
     else
         container_name="multiboot-$target_os_id"
+    fi
+}
+
+run_live_root() {
+    ensure_pool_mounted
+    validate_target_os "$1" live
+    shift
+
+    target_shell="$(awk -F: '$3 == 0 { print $7; exit }' "$target_os_root/etc/passwd")"
+    target_home="$pool_mount/$target_os_id/@home"
+    [ -d "$target_home" ] || {
+        echo "Target home subvolume is missing: $target_home" >&2
+        exit 1
+    }
+    [ -d "$target_os_root/root" ] || {
+        echo "Root home directory is missing in '$target_os_id'." >&2
+        exit 1
+    }
+    for subvolume in @snapshots @var_log @var_cache @var_tmp; do
+        [ -d "$pool_mount/$target_os_id/$subvolume" ] || {
+            echo "Required installed-root subvolume is missing: $pool_mount/$target_os_id/$subvolume" >&2
+            exit 1
+        }
+    done
+    [ -d "$pool_mount/shared/@projects" ] || {
+        echo "Shared projects subvolume is missing: $pool_mount/shared/@projects" >&2
+        exit 1
+    }
+    case "$target_shell" in
+        /*) ;;
+        *) target_shell="/bin/sh" ;;
+    esac
+    [ -x "$target_os_root$target_shell" ] || target_shell="/bin/sh"
+    [ -x "$target_os_root$target_shell" ] || {
+        echo "No usable login shell was found in '$target_os_id'." >&2
+        exit 1
+    }
+
+    if [ "$#" -eq 0 ]; then
+        set -- "$target_shell" -l
+    fi
+
+    printf '%s\n' \
+        "WARNING: --live-root runs a rootful container against '$target_os_id' and writes directly to its installed root." \
+        "SELinux labeling is disabled for this container."
+    live_container_name="multiboot-live-$target_os_id"
+    if sudo podman container exists "$live_container_name" >/dev/null 2>&1; then
+        echo "A live-root session already exists for '$target_os_id'; remove it before starting another." >&2
+        exit 1
+    fi
+    run_live_root_podman "$@"
+}
+
+run_live_root_podman() {
+    if [ -t 0 ] && [ -t 1 ]; then
+        sudo podman run --rm --interactive --tty \
+            --name "$live_container_name" \
+            --rootfs "$target_os_root" \
+            --env HOME=/root \
+            --workdir /root \
+            --security-opt label=disable \
+            --volume "$target_home:/home:rw" \
+            --volume "$pool_mount/$target_os_id/@snapshots:/.snapshots:rw" \
+            --volume "$pool_mount/$target_os_id/@var_log:/var/log:rw" \
+            --volume "$pool_mount/$target_os_id/@var_cache:/var/cache:rw" \
+            --volume "$pool_mount/$target_os_id/@var_tmp:/var/tmp:rw" \
+            --volume "$pool_mount/shared/@projects:/srv/projects:rw" \
+            "$@"
+    else
+        sudo podman run --rm --interactive \
+            --name "$live_container_name" \
+            --rootfs "$target_os_root" \
+            --env HOME=/root \
+            --workdir /root \
+            --security-opt label=disable \
+            --volume "$target_home:/home:rw" \
+            --volume "$pool_mount/$target_os_id/@snapshots:/.snapshots:rw" \
+            --volume "$pool_mount/$target_os_id/@var_log:/var/log:rw" \
+            --volume "$pool_mount/$target_os_id/@var_cache:/var/cache:rw" \
+            --volume "$pool_mount/$target_os_id/@var_tmp:/var/tmp:rw" \
+            --volume "$pool_mount/shared/@projects:/srv/projects:rw" \
+            "$@"
     fi
 }
 
@@ -140,19 +264,31 @@ ensure_container() {
 
 case "$action" in
     list)
-        [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-        list_targets
+        if [ "$#" -eq 1 ]; then
+            list_targets 0
+        elif [ "$#" -eq 2 ] && [ "$2" = "--live-root" ]; then
+            list_targets 1
+        else
+            usage >&2
+            exit 2
+        fi
         ;;
     enter)
         [ "$#" -ge 2 ] || { usage >&2; exit 2; }
         target_os_id="$2"
         shift 2
         use_installed_home=0
+        use_live_root=0
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 --installed-home)
-                    [ "$use_installed_home" -eq 0 ] || { usage >&2; exit 2; }
+                    [ "$use_installed_home" -eq 0 ] && [ "$use_live_root" -eq 0 ] || { usage >&2; exit 2; }
                     use_installed_home=1
+                    shift
+                    ;;
+                --live-root)
+                    [ "$use_live_root" -eq 0 ] && [ "$use_installed_home" -eq 0 ] || { usage >&2; exit 2; }
+                    use_live_root=1
                     shift
                     ;;
                 --)
@@ -166,17 +302,21 @@ case "$action" in
                     ;;
             esac
         done
-        ensure_container "$target_os_id" "$use_installed_home"
-        if [ "$#" -gt 0 ]; then
-            DBX_CONTAINER_MANAGER=podman distrobox enter --name "$container_name" -- "$@"
+        if [ "$use_live_root" -eq 1 ]; then
+            run_live_root "$target_os_id" "$@"
         else
-            DBX_CONTAINER_MANAGER=podman distrobox enter --name "$container_name"
+            ensure_container "$target_os_id" "$use_installed_home"
+            if [ "$#" -gt 0 ]; then
+                DBX_CONTAINER_MANAGER=podman distrobox enter --name "$container_name" -- "$@"
+            else
+                DBX_CONTAINER_MANAGER=podman distrobox enter --name "$container_name"
+            fi
         fi
         ;;
     remove)
         [ "$#" -eq 2 ] || { usage >&2; exit 2; }
         ensure_pool_mounted
-        validate_target_os "$2"
+        validate_os_id "$2"
         removed=0
         for container_name in "multiboot-$target_os_id" "multiboot-$target_os_id-installed-home"; do
             if podman container exists "$container_name" >/dev/null 2>&1; then
@@ -184,8 +324,13 @@ case "$action" in
                 removed=1
             fi
         done
+        live_container_name="multiboot-live-$target_os_id"
+        if sudo podman container exists "$live_container_name" >/dev/null 2>&1; then
+            sudo podman rm --force "$live_container_name"
+            removed=1
+        fi
         [ "$removed" -eq 1 ] || {
-            echo "No Distrobox container exists for '$target_os_id'." >&2
+            echo "No managed container exists for '$target_os_id'." >&2
             exit 1
         }
         ;;

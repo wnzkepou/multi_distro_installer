@@ -505,7 +505,7 @@ def setup_distrobox_for_installed_os(p_btrfs: str):
             installer.install_distrobox_packages(root_dir, distro["type"])
         username = installer.initial_username_from_target(root_dir)
         installer.configure_rootless_podman_subids(root_dir, username)
-        installer.configure_distrobox(root_dir, p_btrfs)
+        installer.configure_distrobox(root_dir, distro, p_btrfs)
         print(f"Distrobox is configured for {os_id}.")
 
 
