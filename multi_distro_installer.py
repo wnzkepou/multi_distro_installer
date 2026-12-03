@@ -45,8 +45,7 @@ MSTTCORE_FONTS_RPM_URL = (
     f"{MSTTCORE_FONTS_RPM_NAME}"
 )
 MSTTCORE_FONTS_RPM_SHA256 = "55d7f3a86533225634ff3ea2384b4356d9665a29cc7eeacff16602a1714afbb4"
-FONT_POLICY_PACKAGED = "packaged"
-FONT_POLICY_FEDORA_EXTERNAL = "fedora_external"
+FONT_POLICY_MICROSOFT = "microsoft"
 FONT_POLICY_ALTERNATIVES = "alternatives"
 ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
@@ -836,18 +835,15 @@ def select_distros(single_mode: bool = False) -> list[DistroConfig]:
 
 def select_font_policy() -> str:
     print("\n--- Microsoft Fonts & Cambria/Calibri Alternatives ---")
-    print("  [1] Microsoft fonts where packaged (Debian; accept EULA); open alternatives elsewhere")
-    print("  [2] Option 1 plus the third-party Microsoft font installer on Fedora")
-    print("  [3] Open-source alternatives only; do not install proprietary fonts")
+    print("  [1] Install Microsoft fonts (requires accepting Microsoft's EULA)")
+    print("  [2] Use open-source alternatives only")
     while True:
-        choice = input("Select font policy [1-3]: ").strip()
+        choice = input("Select font policy [1-2]: ").strip()
         if choice == "1":
-            return FONT_POLICY_PACKAGED
+            return FONT_POLICY_MICROSOFT
         if choice == "2":
-            return FONT_POLICY_FEDORA_EXTERNAL
-        if choice == "3":
             return FONT_POLICY_ALTERNATIVES
-        print("Invalid selection. Choose 1, 2, or 3.")
+        print("Invalid selection. Choose 1 or 2.")
 
 
 def ensure_shared_subvolumes(top_mnt: Path):
@@ -1163,7 +1159,7 @@ def configure_git(target: Path, username: str, uid: int, gid: int):
 
 
 def configure_font_substitutions(target: Path, distro_type: str, font_policy: str):
-    if distro_type == "fedora" and font_policy == FONT_POLICY_FEDORA_EXTERNAL:
+    if distro_type == "fedora" and font_policy == FONT_POLICY_MICROSOFT:
         return
 
     cambria_substitute = "Noto Serif" if distro_type == "alpine" else "Caladea"
@@ -2080,7 +2076,7 @@ def bootstrap_distro(
         cache_arg = ["--setopt=keepcache=True", f"--setopt=cachedir={fedora_cache}"]
         rpmfusion_release_packages = get_rpmfusion_release_packages()
         font_rpm_cache_path = None
-        if font_policy == FONT_POLICY_FEDORA_EXTERNAL:
+        if font_policy == FONT_POLICY_MICROSOFT:
             font_rpm_cache_path = CACHE_DIR / MSTTCORE_FONTS_RPM_NAME
             download_verified_file(
                 MSTTCORE_FONTS_RPM_URL,
