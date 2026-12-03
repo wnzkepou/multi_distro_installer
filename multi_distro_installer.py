@@ -53,6 +53,7 @@ FEDORA_AMD_GPU_PACKAGES = (
     "mesa-va-drivers",
     "mesa-vulkan-drivers",
     "rocm",
+    "rocm-devel",
 )
 DEBIAN_AMD_GPU_PACKAGES = (
     "firmware-amd-graphics",
@@ -61,6 +62,14 @@ DEBIAN_AMD_GPU_PACKAGES = (
     "mesa-vulkan-drivers",
     "hipcc",
     "libamdhip64-5",
+    "libamdhip64-dev",
+    "librocblas-dev",
+    "libhipblas-dev",
+    "libmiopen-dev",
+    "librocfft-dev",
+    "libhipfft-dev",
+    "librccl-dev",
+    "librocrand-dev",
     "rocm-opencl-icd",
     "rocminfo",
     "rocm-smi",
@@ -471,7 +480,7 @@ def ensure_fedora_zram(target: Path, arch: dict[str, str], cache_args: list[str]
 
 
 def install_fedora_amd_gpu_support(target: Path, arch: dict[str, str], cache_args: list[str]):
-    print("Installing AMD GPU and available ROCm packages from Fedora repositories.")
+    print("Installing AMD GPU and available ROCm runtime/development packages from Fedora repositories.")
     run(
         [
             "dnf", "-y", "--use-host-config", f"--installroot={target}",
