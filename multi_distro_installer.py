@@ -305,7 +305,7 @@ def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, cache_arg: 
 
 def set_target_passwords(target: Path, username: str, password: str):
     if username == "root":
-        raise ValueError("The developer username cannot be 'root'.")
+        raise ValueError("The initial username cannot be 'root'.")
     shadow_file = target / "etc" / "shadow"
     if shadow_file.is_symlink() or not shadow_file.is_file():
         raise RuntimeError(f"Target shadow password file is missing or invalid: {shadow_file}")
@@ -781,10 +781,10 @@ def get_part_path(disk: str, part_num: int) -> str:
 
 def prompt_user_config(include_mok_note: bool = True) -> dict:
     note = " & MOK Enrollment Password" if include_mok_note else ""
-    print(f"\n--- Configure Unified Developer User (UID 1000){note} ---")
+    print(f"\n--- Configure Initial User (UID 1000){note} ---")
 
     while True:
-        username = input("Enter developer username (lowercase, e.g., dev): ").strip()
+        username = input("Enter initial username (lowercase, e.g., dev): ").strip()
         if username and username != "root" and username.isalnum() and username.islower():
             break
         print("Invalid username. Use lowercase letters and numbers only; 'root' is reserved.")
