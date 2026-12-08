@@ -8,8 +8,51 @@ permissions:
   contents: read
 
 jobs:
+  architecture-contract:
+    name: Python ${{ matrix.python-version }} (${{ matrix.sim-arch }})
+    runs-on: debian-stable
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+        sim-arch: ["aarch64", "x86_64"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Verify architecture contracts
+        env:
+          SIM_ARCH: ${{ matrix.sim-arch }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from unittest.mock import patch
+
+          with patch("platform.machine", return_value=os.environ["SIM_ARCH"]):
+              import multi_distro_installer as inst
+              import win11_vm as vm
+
+              arch_info = inst.get_arch_spec()
+              vm_info = vm.get_vm_arch_spec()
+
+          if os.environ["SIM_ARCH"] == "aarch64":
+              assert arch_info["family"] == "arm64"
+              assert arch_info["efi_suffix"] == "aa64"
+              assert vm_info["machine"] == "virt"
+              assert vm_info["tpm_model"] == "tpm-tis-device"
+          else:
+              assert arch_info["family"] == "amd64"
+              assert arch_info["efi_suffix"] == "x64"
+              assert vm_info["machine"] == "q35"
+              assert vm_info["tpm_model"] == "tpm-crb"
+
+          assert len(inst.DISTROS) == 6
+          PY
   android-contract:
-    runs-on: ubuntu-latest
+    runs-on: debian-stable
     strategy:
       fail-fast: false
       matrix:
