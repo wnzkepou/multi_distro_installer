@@ -1,67 +1,23 @@
-# Add the Android partition layout, host CLI dependencies (simg2img, mkfs.f2fs), and architecture-specific boot parameters:
-# python
-
-from __future__ import annotations
-
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Final
-
-ANDROID_OS_ID: Final[str] = "android_aosp"
-
-# Fixed PARTLABEL names for single-install AOSP compatibility
-ANDROID_GPT_SPECS: Final[list[tuple[str, int]]] = [
-    ("misc", 4),          # 4 MiB zeroed BCB
-    ("metadata", 32),     # 32 MiB ext4 for fs_mgr / dynamic partition state
-    ("super", 8192),      # 8 GiB raw slice for simg2img super.img
-]
-ANDROID_DATA_LABEL: Final[str] = "userdata"
-ANDROID_MIN_DATA_MIB: Final[int] = 16384  # 16 GiB minimum /data
-
-# Additional host tools to verify in preflight_check()
-ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
-    # binary: (fedora_pkg, debian_pkg)
-    "simg2img": ("android-tools", "android-sdk-libsparse-utils"),
-    "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
-}
-
-
-@dataclass(frozen=True)
-class AndroidArchConfig:
-    arch: str
-    kernel_name: str
-    boot_hardware: str
-    extra_cmdline: str
-
-
-def get_android_arch_config(arch: str) -> AndroidArchConfig:
-    if arch in ("aarch64", "arm64"):
-        return AndroidArchConfig(
-            arch="arm64",
-            kernel_name="Image",
-            boot_hardware="android_arm64",
-            extra_cmdline="androidboot.selinux=permissive",
-        )
-    return AndroidArchConfig(
-        arch="amd64",
-        kernel_name="kernel",
-        boot_hardware="android_x86_64",
-        extra_cmdline="androidboot.selinux=permissive",
-    )
-
-# Kodo uporabljajte previdno.
-# 2. Dynamic GPT Allocator & Provisioner (android_provisioner.py)
-# This standalone module can be imported by both multi_distro_installer.py (during fresh installs) and multiboot_maint.py (when adding or wiping Android later):
-# python
-
 from __future__ import annotations
 
 import os
 import re
+import gzip
+import lzma
 import shutil
+import struct
 import subprocess
 import time
+import zipfile
+from dataclasses import dataclass
 from pathlib import Path
+
+@dataclass(frozen=True)
+class ExtractedAndroidArtifacts:
+    kernel: Path
+    initrd: Path
+    super_img: Path
+    dtb: Path | None = None
 
 from multiboot_common import (
     ANDROID_DATA_LABEL,
@@ -300,3 +256,91 @@ def wipe_android_install(disk: Path, btrfs_mount: Path, efi_mount: Path) -> None
     android_efi_dir = efi_mount / "EFI" / "android"
     if android_efi_dir.exists():
         shutil.rmtree(android_efi_dir)
+        
+def _align(offset: int, page_size: int) -> int:
+    return (offset + page_size - 1) & ~(page_size - 1)
+
+
+def unpack_android_boot_img(boot_img: Path, out_dir: Path) -> tuple[Path, Path, Path | None]:
+    """Unpacks Android boot.img (v0-v4) into kernel, initrd.img, and optional dtb."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    data = boot_img.read_bytes()
+
+    if data[:8] != b"ANDROID!":
+        raise ValueError(f"Invalid Android boot image magic in {boot_img}")
+
+    # Header version sits at offset 40 (uint32) across v0-v4
+    header_version = struct.unpack_from("<I", data, 40)[0]
+
+    if header_version in (3, 4):
+        # Boot header v3/v4: fixed 4096-byte page size; kernel + ramdisk only
+        kernel_size, ramdisk_size = struct.unpack_from("<II", data, 8)
+        page_size = 4096
+        k_off = page_size
+        r_off = _align(k_off + kernel_size, page_size)
+
+        kernel_path = out_dir / "kernel"
+        initrd_path = out_dir / "initrd.img"
+        kernel_path.write_bytes(data[k_off : k_off + kernel_size])
+        initrd_path.write_bytes(data[r_off : r_off + ramdisk_size])
+        return kernel_path, initrd_path, None
+
+    # Boot header v0/v1/v2
+    kernel_size, _, ramdisk_size, _, second_size, _, _, page_size = struct.unpack_from(
+        "<IIIIIIII", data, 8
+    )
+    k_off = page_size
+    r_off = _align(k_off + kernel_size, page_size)
+    s_off = _align(r_off + ramdisk_size, page_size)
+
+    kernel_path = out_dir / "kernel"
+    initrd_path = out_dir / "initrd.img"
+    kernel_path.write_bytes(data[k_off : k_off + kernel_size])
+    initrd_path.write_bytes(data[r_off : r_off + ramdisk_size])
+
+    dtb_path: Path | None = None
+    if header_version >= 2:
+        # v2 adds recovery_dtbo_size (uint32 at 1632) and dtb_size (uint32 at 1644)
+        dtbo_size = struct.unpack_from("<I", data, 1632)[0]
+        dtb_size = struct.unpack_from("<I", data, 1644)[0]
+        if dtb_size > 0:
+            d_off = _align(_align(s_off + second_size, page_size) + dtbo_size, page_size)
+            dtb_path = out_dir / "android.dtb"
+            dtb_path.write_bytes(data[d_off : d_off + dtb_size])
+
+    return kernel_path, initrd_path, dtb_path
+
+
+def merge_vendor_boot_ramdisk(
+    vendor_boot_img: Path,
+    base_initrd: Path,
+    out_dir: Path,
+) -> tuple[Path, Path | None]:
+    """Appends vendor_boot.img ramdisk (and extracts DTB) for GKI v3/v4 images."""
+    data = vendor_boot_img.read_bytes()
+    if data[:8] != b"VNDRBOOT":
+        raise ValueError(f"Invalid vendor_boot magic in {vendor_boot_img}")
+
+    header_version, page_size, _, _, vendor_ramdisk_size = struct.unpack_from(
+        "<IIIII", data, 8
+    )
+    # Header size is 2112 bytes for v3, 2128 bytes for v4
+    hdr_size = 2128 if header_version >= 4 else 2112
+    vr_off = _align(hdr_size, page_size)
+    vendor_ramdisk = data[vr_off : vr_off + vendor_ramdisk_size]
+
+    # Concatenate GKI generic ramdisk + vendor ramdisk (Linux initramfs supports concatenated cpio)
+    merged_initrd = out_dir / "initrd_merged.img"
+    with merged_initrd.open("wb") as out_f:
+        out_f.write(vendor_ramdisk)
+        out_f.write(base_initrd.read_bytes())
+
+    # Extract DTB if present (offset 2100 in vendor_boot v3/v4 header)
+    dtb_size = struct.unpack_from("<I", data, 2100)[0]
+    dtb_path: Path | None = None
+    if dtb_size > 0:
+        dtb_off = _align(vr_off + vendor_ramdisk_size, page_size)
+        dtb_path = out_dir / "android.dtb"
+        dtb_path.write_bytes(data[dtb_off : dtb_off + dtb_size])
+
+    return merged_initrd, dtb_path

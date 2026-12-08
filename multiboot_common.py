@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import platform
 import subprocess
 from collections.abc import Sequence
@@ -79,8 +77,8 @@ _INSTALLER_ARCH_KEYS = (
 )
 
 _VM_ARCH_KEYS = ("family", "libvirt_arch", "machine", "win_arch", "driver_arch", "tpm_model")
-# Fixed PARTLABEL names for single-install AOSP compatibility
 ANDROID_OS_ID: Final[str] = "android_aosp"
+
 # Fixed PARTLABEL names for single-install AOSP compatibility
 ANDROID_GPT_SPECS: Final[list[tuple[str, int]]] = [
     ("misc", 4),          # 4 MiB zeroed BCB
