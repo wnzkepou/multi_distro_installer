@@ -8,6 +8,20 @@ permissions:
   contents: read
 
 jobs:
+  code-quality:
+    runs-on: debian-stable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Ruff
+        run: python -m pip install ruff
+      - name: Ruff lint
+        run: ruff check .
+      - name: Ruff format check
+        run: ruff format --check .
   architecture-contract:
     name: Python ${{ matrix.python-version }} (${{ matrix.sim-arch }})
     runs-on: debian-stable
@@ -64,11 +78,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install validation tools
-        run: python -m pip install mypy ruff
-      - name: Ruff lint
-        run: ruff check android_provisioner.py multiboot_common.py multiboot_maint.py tests/test_android_provisioner.py
-      - name: Ruff format check
-        run: ruff format --check android_provisioner.py multiboot_common.py multiboot_maint.py tests/test_android_provisioner.py
+        run: python -m pip install mypy
       - name: Mypy
         run: mypy --platform linux android_provisioner.py multiboot_common.py multiboot_maint.py
       - name: Android tests

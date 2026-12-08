@@ -38,12 +38,11 @@ MOUNT_ROOT = Path("/mnt/multiboot_target")
 BTRFS_OPTS = "defaults,noatime,compress=zstd:1,space_cache=v2"
 BTRFS_NOCOW_OPTS = "defaults,noatime,nodatacow"
 REFIND_VERSION = "0.14.2"
-REFIND_ZIP_URL = f"https://sourceforge.net/projects/refind/files/{REFIND_VERSION}/refind-bin-{REFIND_VERSION}.zip/download"
-MSTTCORE_FONTS_RPM_NAME = "msttcore-fonts-installer-2.6-1.noarch.rpm"
-MSTTCORE_FONTS_RPM_URL = (
-    "https://downloads.sourceforge.net/project/mscorefonts2/rpms/"
-    f"{MSTTCORE_FONTS_RPM_NAME}"
+REFIND_ZIP_URL = (
+    f"https://sourceforge.net/projects/refind/files/{REFIND_VERSION}/refind-bin-{REFIND_VERSION}.zip/download"
 )
+MSTTCORE_FONTS_RPM_NAME = "msttcore-fonts-installer-2.6-1.noarch.rpm"
+MSTTCORE_FONTS_RPM_URL = f"https://downloads.sourceforge.net/project/mscorefonts2/rpms/{MSTTCORE_FONTS_RPM_NAME}"
 MSTTCORE_FONTS_RPM_SHA256 = "55d7f3a86533225634ff3ea2384b4356d9665a29cc7eeacff16602a1714afbb4"
 FONT_POLICY_MICROSOFT = "microsoft"
 FONT_POLICY_ALTERNATIVES = "alternatives"
@@ -297,10 +296,17 @@ def get_rpmfusion_release_packages() -> list[str]:
 
 
 def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, cache_arg: list[str]):
-    run([
-        "dnf", "-y", f"--installroot={target}", f"--forcearch={fedora_arch}",
-        "install", *RPMFUSION_APPSTREAM_PACKAGES, *cache_arg,
-    ])
+    run(
+        [
+            "dnf",
+            "-y",
+            f"--installroot={target}",
+            f"--forcearch={fedora_arch}",
+            "install",
+            *RPMFUSION_APPSTREAM_PACKAGES,
+            *cache_arg,
+        ]
+    )
 
 
 def set_target_passwords(target: Path, username: str, password: str):
@@ -478,8 +484,13 @@ def ensure_fedora_zram(target: Path, arch: dict[str, str], cache_args: list[str]
     print("Fedora zram support is missing; installing zram-generator-defaults.")
     run(
         [
-            "dnf", "-y", "--use-host-config", f"--installroot={target}",
-            f"--forcearch={arch['fedora_arch']}", "install", "zram-generator-defaults",
+            "dnf",
+            "-y",
+            "--use-host-config",
+            f"--installroot={target}",
+            f"--forcearch={arch['fedora_arch']}",
+            "install",
+            "zram-generator-defaults",
             *cache_args,
         ]
     )
@@ -501,9 +512,17 @@ def install_fedora_amd_gpu_support(
     print("Installing AMD GPU graphics packages and selected ROCm packages from Fedora repositories.")
     run(
         [
-            "dnf", "-y", "--use-host-config", f"--installroot={target}",
-            f"--forcearch={arch['fedora_arch']}", "install", "--skip-unavailable", "--skip-broken",
-            "--from-repo=fedora,updates", *packages, *cache_args,
+            "dnf",
+            "-y",
+            "--use-host-config",
+            f"--installroot={target}",
+            f"--forcearch={arch['fedora_arch']}",
+            "install",
+            "--skip-unavailable",
+            "--skip-broken",
+            "--from-repo=fedora,updates",
+            *packages,
+            *cache_args,
         ]
     )
 
@@ -682,11 +701,17 @@ def preflight_check():
                 dnf_cache = CACHE_DIR / "host-dnf"
                 dnf_cache.mkdir(parents=True, exist_ok=True)
                 pkgs = sorted({tool_packages[t][0] for t in missing_tools})
-                run([
-                    "dnf", "-y", "--setopt=max_parallel_downloads=10",
-                    f"--setopt=cachedir={dnf_cache}", "--setopt=keepcache=True",
-                    "install", *pkgs,
-                ])
+                run(
+                    [
+                        "dnf",
+                        "-y",
+                        "--setopt=max_parallel_downloads=10",
+                        f"--setopt=cachedir={dnf_cache}",
+                        "--setopt=keepcache=True",
+                        "install",
+                        *pkgs,
+                    ]
+                )
             elif shutil.which("apt-get"):
                 apt_cache = CACHE_DIR / "host-apt"
                 apt_archives = apt_cache / "archives"
@@ -694,8 +719,10 @@ def preflight_check():
                 for apt_dir in (apt_archives / "partial", apt_lists / "partial"):
                     apt_dir.mkdir(parents=True, exist_ok=True)
                 apt_opts = [
-                    "-o", f"Dir::Cache::archives={apt_archives}",
-                    "-o", f"Dir::State::lists={apt_lists}",
+                    "-o",
+                    f"Dir::Cache::archives={apt_archives}",
+                    "-o",
+                    f"Dir::State::lists={apt_lists}",
                 ]
                 pkgs = sorted({tool_packages[t][1] for t in missing_tools})
                 run(["apt-get", *apt_opts, "update"])
@@ -709,9 +736,7 @@ def preflight_check():
     if still_missing:
         sys.exit(f"Error: The following required tools are still missing: {', '.join(still_missing)}")
 
-    mkswap_check = subprocess.run(
-        ["btrfs", "filesystem", "mkswapfile", "--help"], capture_output=True, text=True
-    )
+    mkswap_check = subprocess.run(["btrfs", "filesystem", "mkswapfile", "--help"], capture_output=True, text=True)
     if mkswap_check.returncode != 0:
         sys.exit("Error: Installed btrfs-progs does not support 'btrfs filesystem mkswapfile' (requires >= 6.1).")
 
@@ -815,13 +840,26 @@ def generate_local_mok() -> dict[str, Path]:
 
     if not (mok_key.exists() and mok_crt.exists() and mok_der.exists()):
         print("\n--- Generating Local Machine Owner Key (MOK) for UEFI Secure Boot ---")
-        run([
-            "openssl", "req", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", str(mok_key),
-            "-new", "-x509", "-sha256", "-days", "3650",
-            "-subj", "/CN=Local MultiBoot MOK/",
-            "-out", str(mok_crt),
-        ])
+        run(
+            [
+                "openssl",
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(mok_key),
+                "-new",
+                "-x509",
+                "-sha256",
+                "-days",
+                "3650",
+                "-subj",
+                "/CN=Local MultiBoot MOK/",
+                "-out",
+                str(mok_crt),
+            ]
+        )
         run(["openssl", "x509", "-outform", "DER", "-in", str(mok_crt), "-out", str(mok_der)])
         mok_key.chmod(0o600)
 
@@ -899,10 +937,7 @@ def check_and_wipe_disk(disk: str):
     remaining_devices, remaining_mountpoints = inspect_disk_usage()
     if remaining_mountpoints:
         formatted_mounts = "\n".join(f"  {mountpoint}" for mountpoint in sorted(remaining_mountpoints))
-        sys.exit(
-            f"Error: Refusing to wipe {disk}; these mounts remain active:\n"
-            f"{formatted_mounts}"
-        )
+        sys.exit(f"Error: Refusing to wipe {disk}; these mounts remain active:\n{formatted_mounts}")
     if remaining_devices != device_paths:
         sys.exit(f"Error: The block-device layout for {disk} changed during cleanup; refusing to wipe it.")
 
@@ -916,14 +951,30 @@ def create_partitions(disk: str) -> tuple[str, str, str]:
     run(["parted", "-s", disk, "mklabel", "gpt"])
     run(["parted", "-s", disk, "mkpart", "EFI", "fat32", "1MiB", f"{EFI_PARTITION_END_MIB}MiB"])
     run(["parted", "-s", disk, "set", "1", "esp", "on"])
-    run([
-        "parted", "-s", disk, "mkpart", "FEDORA_BOOT", "ext4",
-        f"{EFI_PARTITION_END_MIB}MiB", f"{BOOT_PARTITION_END_MIB}MiB",
-    ])
-    run([
-        "parted", "-s", disk, "mkpart", "MULTIBOOT_BTRFS", "btrfs",
-        f"{BOOT_PARTITION_END_MIB}MiB", "100%",
-    ])
+    run(
+        [
+            "parted",
+            "-s",
+            disk,
+            "mkpart",
+            "FEDORA_BOOT",
+            "ext4",
+            f"{EFI_PARTITION_END_MIB}MiB",
+            f"{BOOT_PARTITION_END_MIB}MiB",
+        ]
+    )
+    run(
+        [
+            "parted",
+            "-s",
+            disk,
+            "mkpart",
+            "MULTIBOOT_BTRFS",
+            "btrfs",
+            f"{BOOT_PARTITION_END_MIB}MiB",
+            "100%",
+        ]
+    )
     run(["partprobe", disk])
 
     p_efi = get_part_path(disk, 1)
@@ -1085,8 +1136,7 @@ def configure_fedora_dnf(target_root: Path):
             matching_lines = [
                 index
                 for index in range(main_start + 1, main_end)
-                if lines[index].split("=", 1)[0].strip().lower() == key
-                and "=" in lines[index]
+                if lines[index].split("=", 1)[0].strip().lower() == key and "=" in lines[index]
             ]
             if matching_lines:
                 lines[matching_lines[0]] = f"{key}={value}"
@@ -1150,10 +1200,7 @@ def enable_alpine_community_repositories(target_root: Path):
             for index in commented_community_indexes:
                 lines[index] = lines[index].strip()[1:].strip()
         elif active_main_repositories:
-            lines.extend(
-                f"{repository.removesuffix('/main')}/community"
-                for repository in active_main_repositories
-            )
+            lines.extend(f"{repository.removesuffix('/main')}/community" for repository in active_main_repositories)
         else:
             if not has_active_repository:
                 lines.append(f"https://dl-cdn.alpinelinux.org/alpine/{ALPINE_BRANCH}/main")
@@ -1229,9 +1276,7 @@ def generate_fstab(target_root: Path, p_efi: str, p_boot: str, p_btrfs: str, dis
     dm_config = get_dm_subvolume_config(distro)
     if dm_config:
         dm_subvol, dm_mount = dm_config
-        lines.append(
-            f"UUID={uuid_btrfs}  {dm_mount}  btrfs  subvol={did}/{dm_subvol},{BTRFS_OPTS}  0 0"
-        )
+        lines.append(f"UUID={uuid_btrfs}  {dm_mount}  btrfs  subvol={did}/{dm_subvol},{BTRFS_OPTS}  0 0")
     if distro["type"] == "fedora":
         lines.append(f"UUID={uuid_boot}   /boot                ext4   defaults  0 2")
 
@@ -1263,17 +1308,12 @@ def configure_distrobox(
     pool_mount.mkdir(parents=True, exist_ok=True)
     fstab_path = target_root / "etc" / "fstab"
     fstab_lines = fstab_path.read_text(encoding="utf-8").splitlines() if fstab_path.is_file() else []
-    fstab_lines = [
-        line for line in fstab_lines
-        if len(line.split()) < 2 or line.split()[1] != "/mnt/multiboot-pool"
-    ]
+    fstab_lines = [line for line in fstab_lines if len(line.split()) < 2 or line.split()[1] != "/mnt/multiboot-pool"]
     pool_uuid = subprocess.check_output(
         ["blkid", "-s", "UUID", "-o", "value", p_btrfs],
         text=True,
     ).strip()
-    fstab_lines.append(
-        f"UUID={pool_uuid}  /mnt/multiboot-pool  btrfs  subvolid=5,noauto,{BTRFS_OPTS}  0 0"
-    )
+    fstab_lines.append(f"UUID={pool_uuid}  /mnt/multiboot-pool  btrfs  subvolid=5,noauto,{BTRFS_OPTS}  0 0")
     fstab_path.write_text("\n".join(fstab_lines) + "\n", encoding="utf-8")
 
 
@@ -1304,9 +1344,7 @@ def initial_username_from_target(target: Path) -> str:
         return candidates[0]
     if not candidates:
         raise RuntimeError(f"No initial user home found under {home_root} for {passwd_path}")
-    raise RuntimeError(
-        f"Multiple user homes found under {home_root}; set {initial_user_path} to the initial username"
-    )
+    raise RuntimeError(f"Multiple user homes found under {home_root}; set {initial_user_path} to the initial username")
 
 
 def configure_rootless_podman_subids(target: Path, username: str):
@@ -1338,8 +1376,15 @@ def install_distrobox_packages(target: Path, distro_type: str):
         chroot_run(
             target,
             [
-                "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
-                "podman", "distrobox", "uidmap", "fuse-overlayfs",
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+                "install",
+                "-y",
+                "podman",
+                "distrobox",
+                "uidmap",
+                "fuse-overlayfs",
             ],
         )
     elif distro_type == "alpine":
@@ -1357,7 +1402,9 @@ def configure_snapper_baseline(target: Path, p_btrfs: str, distro: DistroConfig,
     did = distro["id"]
     dtype = distro["type"]
     if dtype == "alpine":
-        print(f"Snapper is not available in Alpine {ALPINE_BRANCH} repositories; leaving its snapshots subvolume empty.")
+        print(
+            f"Snapper is not available in Alpine {ALPINE_BRANCH} repositories; leaving its snapshots subvolume empty."
+        )
         return
 
     uname = user_cfg["username"]
@@ -1413,10 +1460,17 @@ def configure_snapper_baseline(target: Path, p_btrfs: str, distro: DistroConfig,
         chroot_run(
             target,
             [
-                "snapper", "--no-dbus", "-c", "root", "create",
-                "--type", "single",
-                "--cleanup-algorithm", "number",
-                "--description", f"Baseline clean install ({distro['name']})",
+                "snapper",
+                "--no-dbus",
+                "-c",
+                "root",
+                "create",
+                "--type",
+                "single",
+                "--cleanup-algorithm",
+                "number",
+                "--description",
+                f"Baseline clean install ({distro['name']})",
             ],
         )
 
@@ -1444,8 +1498,15 @@ def configure_git(target: Path, username: str, uid: int, gid: int):
         chroot_run(
             target,
             [
-                "env", "-i", f"HOME={home}", "PATH=/usr/bin:/bin",
-                "git", "config", "--global", "init.defaultBranch", "main",
+                "env",
+                "-i",
+                f"HOME={home}",
+                "PATH=/usr/bin:/bin",
+                "git",
+                "config",
+                "--global",
+                "init.defaultBranch",
+                "main",
             ],
         )
     os.chown(target / "home" / username / ".gitconfig", uid, gid)
@@ -1497,11 +1558,7 @@ def configure_chrony(target: Path, distro_type: str):
         raise ValueError(f"Unsupported distribution type for Chrony: {distro_type}")
 
     lines = config_path.read_text(encoding="utf-8").splitlines()
-    lines = [
-        line
-        for line in lines
-        if line.strip().split(maxsplit=1)[:1] not in (["pool"], ["server"], ["peer"])
-    ]
+    lines = [line for line in lines if line.strip().split(maxsplit=1)[:1] not in (["pool"], ["server"], ["peer"])]
     config_path.write_text("pool europe.pool.ntp.org iburst\n" + "\n".join(lines) + "\n", encoding="utf-8")
 
     if distro_type == "fedora":
@@ -1516,10 +1573,7 @@ def configure_zram(target: Path, distro_type: str):
     if distro_type == "debian":
         config_path = target / "etc" / "default" / "zramswap"
         lines = config_path.read_text(encoding="utf-8").splitlines() if config_path.is_file() else []
-        lines = [
-            line for line in lines
-            if line.lstrip().startswith("#") or line.partition("=")[0].strip() != "PERCENT"
-        ]
+        lines = [line for line in lines if line.lstrip().startswith("#") or line.partition("=")[0].strip() != "PERCENT"]
         lines.append("PERCENT=50")
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1582,7 +1636,11 @@ def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) ->
             chroot_run(
                 target,
                 [
-                    "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
+                    "env",
+                    "DEBIAN_FRONTEND=noninteractive",
+                    "apt-get",
+                    "install",
+                    "-y",
                     *compatible_packages,
                 ],
             )
@@ -1656,7 +1714,7 @@ def _build_box64_from_source(target: Path):
             "trap 'rm -rf \"$src\"' EXIT; "
             f'git clone --depth 1 --branch {BOX64_RELEASE} https://github.com/ptitSeb/box64.git "$src/source"; '
             'cmake -S "$src/source" -B "$src/build" -DARM_DYNAREC=ON -DBOX32=ON -DBOX32_BINFMT=ON '
-            '-DCMAKE_BUILD_TYPE=RelWithDebInfo; '
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo; "
             'cmake --build "$src/build" --parallel 2; '
             'cmake --install "$src/build"',
         ],
@@ -1676,7 +1734,7 @@ def _build_box86_from_source(target: Path):
             f'git -C "$src/source" fetch --depth 1 https://github.com/ptitSeb/box86.git {BOX86_COMMIT}; '
             'git -C "$src/source" checkout --detach FETCH_HEAD; '
             'cmake -S "$src/source" -B "$src/build" -DARM64=1 -DNO_CONF_INSTALL=ON '
-            '-DCMAKE_BUILD_TYPE=RelWithDebInfo; '
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo; "
             'cmake --build "$src/build" --parallel 2; '
             'cmake --install "$src/build"',
         ],
@@ -1948,13 +2006,18 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
 def sign_alpine_kernel(kernel: Path, key: Path, cert: Path):
     signed_kernel = kernel.with_name(f"{kernel.name}.signed")
     try:
-        run([
-            "sbsign",
-            "--key", str(key),
-            "--cert", str(cert),
-            "--output", str(signed_kernel),
-            str(kernel),
-        ])
+        run(
+            [
+                "sbsign",
+                "--key",
+                str(key),
+                "--cert",
+                str(cert),
+                "--output",
+                str(signed_kernel),
+                str(kernel),
+            ]
+        )
         verification = subprocess.run(
             ["sbverify", "--cert", str(cert), str(signed_kernel)],
             capture_output=True,
@@ -1980,8 +2043,8 @@ def write_alpine_kernel_hook(target: Path):
         '[ -f "$kernel" ] || exit 0\n'
         'if sbverify --cert /etc/secureboot-mok/MOK.crt "$kernel" >/dev/null 2>&1; then exit 0; fi\n'
         'tmp="$kernel.signed.$$"\n'
-        'trap \'rm -f "$tmp"\' EXIT HUP INT TERM\n'
-        'sbsign --key /etc/secureboot-mok/MOK.key --cert /etc/secureboot-mok/MOK.crt '
+        "trap 'rm -f \"$tmp\"' EXIT HUP INT TERM\n"
+        "sbsign --key /etc/secureboot-mok/MOK.key --cert /etc/secureboot-mok/MOK.crt "
         '--output "$tmp" "$kernel"\n'
         'mv -f "$tmp" "$kernel"\n'
     )
@@ -1996,7 +2059,7 @@ def write_alpine_akms_signing_support(target: Path):
         "set -eu\n"
         'kernelver="${1:-}"\n'
         'if [ "$kernelver" = all ]; then\n'
-        '    for release_file in /usr/share/kernel/*/kernel.release; do\n'
+        "    for release_file in /usr/share/kernel/*/kernel.release; do\n"
         '        [ -r "$release_file" ] || continue\n'
         '        "$0" "$(cat "$release_file")"\n'
         "    done\n"
@@ -2025,7 +2088,7 @@ def write_alpine_akms_signing_support(target: Path):
         '    [ -z "$signer" ] || return 0\n'
         '    raw_tmp="$(mktemp)"\n'
         '    signed_tmp="$(mktemp "$module.signed.XXXXXX")"\n'
-        "    case \"$module\" in\n"
+        '    case "$module" in\n'
         '        *.ko) compression=none; cp "$module" "$raw_tmp" ;;\n'
         '        *.ko.gz) compression=gzip; gzip -dc "$module" > "$raw_tmp" ;;\n'
         '        *.ko.xz) compression=xz; xz -dc "$module" > "$raw_tmp" ;;\n'
@@ -2033,7 +2096,7 @@ def write_alpine_akms_signing_support(target: Path):
         '        *) echo "Unsupported AKMS module format: $module" >&2; return 1 ;;\n'
         "    esac\n"
         '    "$sign_file" sha256 "$key" "$cert" "$raw_tmp"\n'
-        "    case \"$compression\" in\n"
+        '    case "$compression" in\n'
         '        none) cp "$raw_tmp" "$signed_tmp" ;;\n'
         '        gzip) gzip -c "$raw_tmp" > "$signed_tmp" ;;\n'
         '        xz) xz -c "$raw_tmp" > "$signed_tmp" ;;\n'
@@ -2067,10 +2130,7 @@ def write_alpine_akms_signing_support(target: Path):
     akms_conf = target / "etc" / "akms.conf"
     akms_conf.parent.mkdir(parents=True, exist_ok=True)
     akms_conf.write_text(
-        'disable_trigger="no"\n'
-        'use_overlayfs="yes"\n'
-        'modules_dest_path="/kernel/extra/akms"\n'
-        'makedepends="build-base"\n'
+        'disable_trigger="no"\nuse_overlayfs="yes"\nmodules_dest_path="/kernel/extra/akms"\nmakedepends="build-base"\n'
     )
 
     hook = target / "etc" / "kernel-hooks.d" / "30-sign-akms-modules.hook"
@@ -2096,7 +2156,7 @@ def write_alpine_akms_signing_support(target: Path):
         "}\n"
         "start() {\n"
         '    ebegin "Signing AKMS modules"\n'
-        '    if /usr/local/sbin/akms-mok-sign all; then result=0; else result=$?; fi\n'
+        "    if /usr/local/sbin/akms-mok-sign all; then result=0; else result=$?; fi\n"
         '    eend "$result"\n'
         '    return "$result"\n'
         "}\n"
@@ -2125,13 +2185,18 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         chroot_run(target, ["systemctl", "enable", "akmods.service"])
         for vmlinuz in sorted((target / "boot").glob("vmlinuz-*")):
             tmp_output = vmlinuz.with_suffix(vmlinuz.suffix + ".signed")
-            run([
-                "sbsign",
-                "--key", str(mok["key"]),
-                "--cert", str(mok["crt"]),
-                "--output", str(tmp_output),
-                str(vmlinuz),
-            ])
+            run(
+                [
+                    "sbsign",
+                    "--key",
+                    str(mok["key"]),
+                    "--cert",
+                    str(mok["crt"]),
+                    "--output",
+                    str(tmp_output),
+                    str(vmlinuz),
+                ]
+            )
             shutil.move(tmp_output, vmlinuz)
         install_dir = target / "etc" / "kernel" / "install.d"
         install_dir.mkdir(parents=True, exist_ok=True)
@@ -2139,7 +2204,7 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         hook.write_text(
             "#!/bin/sh\n"
             'if [ "$1" = "add" ] && [ -n "$2" ] && [ -f "$3" ]; then\n'
-            '  sbsign --key /etc/secureboot-mok/MOK.key --cert /etc/secureboot-mok/MOK.crt '
+            "  sbsign --key /etc/secureboot-mok/MOK.key --cert /etc/secureboot-mok/MOK.crt "
             '--output "$3.signed" "$3" && mv -f "$3.signed" "$3"\n'
             "fi\n"
         )
@@ -2159,26 +2224,31 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         )
         for vmlinuz in sorted((target / "boot").glob("vmlinuz-*")):
             tmp_output = vmlinuz.with_suffix(vmlinuz.suffix + ".signed")
-            run([
-                "sbsign",
-                "--key", str(mok["key"]),
-                "--cert", str(mok["crt"]),
-                "--output", str(tmp_output),
-                str(vmlinuz),
-            ])
+            run(
+                [
+                    "sbsign",
+                    "--key",
+                    str(mok["key"]),
+                    "--cert",
+                    str(mok["crt"]),
+                    "--output",
+                    str(tmp_output),
+                    str(vmlinuz),
+                ]
+            )
             shutil.move(tmp_output, vmlinuz)
         hook_dir = target / "etc" / "kernel" / "postinst.d"
         hook_dir.mkdir(parents=True, exist_ok=True)
         hook = hook_dir / "zz-multiboot-sbsign"
         hook.write_text(
             "#!/bin/sh\n"
-            'set -e\n'
+            "set -e\n"
             'version="$1"\n'
             '[ -n "$version" ] || exit 0\n'
             'kernel="/boot/vmlinuz-$version"\n'
             '[ -f "$kernel" ] || exit 0\n'
             'tmp="$kernel.signed"\n'
-            'sbsign --key /etc/secureboot-mok/MOK.key --cert /etc/secureboot-mok/MOK.crt '
+            "sbsign --key /etc/secureboot-mok/MOK.key --cert /etc/secureboot-mok/MOK.crt "
             '--output "$tmp" "$kernel"\n'
             'mv -f "$tmp" "$kernel"\n'
         )
@@ -2222,8 +2292,14 @@ def configure_post_chroot(
     extra_binds: list[tuple[Path, Path]] = []
     if dtype == "alpine":
         alpine_apk_cache = (
-            target / "var" / "lib" / "libvirt" / "images"
-            / ".multiboot_installer_cache" / f"alpine_{get_arch_spec()['alpine_arch']}" / "apk"
+            target
+            / "var"
+            / "lib"
+            / "libvirt"
+            / "images"
+            / ".multiboot_installer_cache"
+            / f"alpine_{get_arch_spec()['alpine_arch']}"
+            / "apk"
         )
         alpine_apk_cache.mkdir(parents=True, exist_ok=True)
         extra_binds.append((alpine_apk_cache, target / "var" / "cache" / "apk"))
@@ -2255,19 +2331,18 @@ def configure_post_chroot(
             chroot_run(
                 target,
                 [
-                    "/sbin/apk", "add",
-                    "shadow", "sudo", "doas", "bash", "sbsigntool",
+                    "/sbin/apk",
+                    "add",
+                    "shadow",
+                    "sudo",
+                    "doas",
+                    "bash",
+                    "sbsigntool",
                 ],
             )
             network_interfaces = target / "etc" / "network" / "interfaces"
             network_interfaces.parent.mkdir(parents=True, exist_ok=True)
-            network_interfaces.write_text(
-                "auto lo\n"
-                "iface lo inet loopback\n"
-                "\n"
-                "auto eth0\n"
-                "iface eth0 inet dhcp\n"
-            )
+            network_interfaces.write_text("auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n")
             chroot_run(target, ["rc-update", "add", "networking", "boot"])
             chroot_run(target, ["setup-keymap", "us", "us"], check=False)
             keymaps_conf = target / "etc" / "conf.d" / "keymaps"
@@ -2283,8 +2358,17 @@ def configure_post_chroot(
             chroot_run(
                 target,
                 [
-                    "useradd", "-m", "-u", uid, "-g", gid,
-                    "-G", "wheel,video,input,audio,libvirt,kvm", "-s", "/bin/bash", uname,
+                    "useradd",
+                    "-m",
+                    "-u",
+                    uid,
+                    "-g",
+                    gid,
+                    "-G",
+                    "wheel,video,input,audio,libvirt,kvm",
+                    "-s",
+                    "/bin/bash",
+                    uname,
                 ],
             )
             configure_gpu_group_access(target, uname)
@@ -2336,11 +2420,7 @@ def configure_post_chroot(
             )
             sway_dir = target / "etc" / "sway" / "config.d"
             sway_dir.mkdir(parents=True, exist_ok=True)
-            (sway_dir / "10-hyperv-keyboard.conf").write_text(
-                "input type:keyboard {\n"
-                "    xkb_layout us\n"
-                "}\n"
-            )
+            (sway_dir / "10-hyperv-keyboard.conf").write_text("input type:keyboard {\n    xkb_layout us\n}\n")
 
             inittab = target / "etc" / "inittab"
             if inittab.exists():
@@ -2352,10 +2432,7 @@ def configure_post_chroot(
                 ]
                 for getty in gettys:
                     console_name = getty.split(":", 1)[0]
-                    if not any(
-                        line.strip().startswith(f"{console_name}:")
-                        for line in inittab_text.splitlines()
-                    ):
+                    if not any(line.strip().startswith(f"{console_name}:") for line in inittab_text.splitlines()):
                         inittab_text = inittab_text.rstrip() + "\n" + getty + "\n"
                 inittab.write_text(inittab_text)
             if distro["dm"]:
@@ -2490,7 +2567,7 @@ def configure_extrepo_policies(target: Path):
             end_index += 1
         else:
             break
-    lines[policy_index + 1:end_index] = ["- main", "- contrib", "- non-free"]
+    lines[policy_index + 1 : end_index] = ["- main", "- contrib", "- non-free"]
     config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -2573,18 +2650,54 @@ def bootstrap_distro(
                 font_rpm_cache_path,
                 MSTTCORE_FONTS_RPM_SHA256,
             )
-        cmd = [
-            "dnf", "-y", "--use-host-config", f"--installroot={target}", f"--forcearch={arch['fedora_arch']}",
-            "install", "@core", "@virtualization", arch["fedora_efi_pkg"], "swtpm", "swtpm-tools",
-            FLATPAK_PACKAGE, SNAPD_PACKAGE, "kernel", "btrfs-progs", "snapper", "libdnf5-plugin-actions",
-            "sudo", "akmods", "kmodtool", "openssl", "mokutil",
-            "podman", "distrobox", "fuse-overlayfs",
-            "zsh", "git", "etckeeper", "curl", "starship", "util-linux-user", "chrony",
-            "bash-completion", "PackageKit-command-not-found",
-            "fontconfig", "google-carlito-fonts", "google-crosextra-caladea-fonts",
-            f"shim-{sfx}", f"grub2-efi-{sfx}", distro["desktop"],
-            *distro.get("software_center_packages", []),
-        ] + distro.get("initial_packages", []) + rpmfusion_release_packages + cache_arg
+        cmd = (
+            [
+                "dnf",
+                "-y",
+                "--use-host-config",
+                f"--installroot={target}",
+                f"--forcearch={arch['fedora_arch']}",
+                "install",
+                "@core",
+                "@virtualization",
+                arch["fedora_efi_pkg"],
+                "swtpm",
+                "swtpm-tools",
+                FLATPAK_PACKAGE,
+                SNAPD_PACKAGE,
+                "kernel",
+                "btrfs-progs",
+                "snapper",
+                "libdnf5-plugin-actions",
+                "sudo",
+                "akmods",
+                "kmodtool",
+                "openssl",
+                "mokutil",
+                "podman",
+                "distrobox",
+                "fuse-overlayfs",
+                "zsh",
+                "git",
+                "etckeeper",
+                "curl",
+                "starship",
+                "util-linux-user",
+                "chrony",
+                "bash-completion",
+                "PackageKit-command-not-found",
+                "fontconfig",
+                "google-carlito-fonts",
+                "google-crosextra-caladea-fonts",
+                f"shim-{sfx}",
+                f"grub2-efi-{sfx}",
+                distro["desktop"],
+                *distro.get("software_center_packages", []),
+            ]
+            + distro.get("initial_packages", [])
+            + rpmfusion_release_packages
+            + cache_arg
+        )
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
             configure_fedora_dnf(target)
@@ -2597,10 +2710,16 @@ def bootstrap_distro(
     elif distro["type"] == "debian":
         deb_cache = package_cache_root / f"debian_{arch['debian_arch']}"
         deb_cache.mkdir(parents=True, exist_ok=True)
-        run([
-            "debootstrap", f"--arch={arch['debian_arch']}", f"--cache-dir={deb_cache}",
-            "trixie", str(target), "https://deb.debian.org/debian",
-        ])
+        run(
+            [
+                "debootstrap",
+                f"--arch={arch['debian_arch']}",
+                f"--cache-dir={deb_cache}",
+                "trixie",
+                str(target),
+                "https://deb.debian.org/debian",
+            ]
+        )
         apply_debian_overlay(target)
         apt_cache = deb_cache / "apt"
         apt_archives = apt_cache / "archives"
@@ -2632,28 +2751,53 @@ def bootstrap_distro(
                 chroot_run(
                     target,
                     ["debconf-set-selections"],
-                    input_text=(
-                        "ttf-mscorefonts-installer "
-                        "msttcorefonts/accepted-mscorefonts-eula select true\n"
-                    ),
+                    input_text=("ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true\n"),
                 )
             chroot_run(
                 target,
                 [
-                    "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
-                    f"linux-image-{arch['debian_arch']}", "btrfs-progs", "snapper", SNAPD_PACKAGE,
+                    "env",
+                    "DEBIAN_FRONTEND=noninteractive",
+                    "apt-get",
+                    "install",
+                    "-y",
+                    f"linux-image-{arch['debian_arch']}",
+                    "btrfs-progs",
+                    "snapper",
+                    SNAPD_PACKAGE,
                     "sudo",
-                    arch["debian_qemu_pkg"], "libvirt-daemon-system", "libvirt-clients",
-                    arch["debian_efi_pkg"], "swtpm", "swtpm-tools", "virt-manager", FLATPAK_PACKAGE,
-                    "dkms", "build-essential", f"linux-headers-{arch['debian_arch']}", "shim-signed",
+                    arch["debian_qemu_pkg"],
+                    "libvirt-daemon-system",
+                    "libvirt-clients",
+                    arch["debian_efi_pkg"],
+                    "swtpm",
+                    "swtpm-tools",
+                    "virt-manager",
+                    FLATPAK_PACKAGE,
+                    "dkms",
+                    "build-essential",
+                    f"linux-headers-{arch['debian_arch']}",
+                    "shim-signed",
                     f"grub-efi-{arch['debian_arch']}-signed",
-                    "mokutil", "sbsigntool", "podman", "distrobox", "uidmap", "fuse-overlayfs",
-                    "zsh", "git", "etckeeper", "curl", "starship", "chrony",
+                    "mokutil",
+                    "sbsigntool",
+                    "podman",
+                    "distrobox",
+                    "uidmap",
+                    "fuse-overlayfs",
+                    "zsh",
+                    "git",
+                    "etckeeper",
+                    "curl",
+                    "starship",
+                    "chrony",
                     "zram-tools",
-                    "bash-completion", "command-not-found",
+                    "bash-completion",
+                    "command-not-found",
                     *debian_font_packages,
                     *debian_amd_gpu_packages,
-                    "firefox", distro["desktop"],
+                    "firefox",
+                    distro["desktop"],
                     *distro.get("software_center_packages", []),
                     *distro.get("initial_packages", []),
                 ],
@@ -2684,17 +2828,50 @@ def bootstrap_distro(
             chroot_run(
                 target,
                 [
-                    "env", "TMPDIR=/var/tmp", "/sbin/apk", "add",
-                    "alpine-base", "linux-lts", "kernel-hooks", "btrfs-progs", "openrc", "busybox-openrc",
-                    "akms", "linux-lts-dev", "xz",
-                    arch["qemu_system"], "qemu-img", "libvirt-daemon", "libvirt-client",
-                    arch["alpine_efi_pkg"], "swtpm", "virt-install",
-                    "podman", "distrobox", "fuse-overlayfs",
-                    "kbd", "eudev", "libinput", "xf86-input-libinput",
-                    "zsh", "git", "etckeeper", "curl", "ncurses", "starship", "chrony", "chrony-openrc", FLATPAK_PACKAGE,
-                    "zram-init", "zram-init-openrc",
-                    "bash-completion", "command-not-found",
-                    "fontconfig", "font-carlito", "font-croscore", "font-noto",
+                    "env",
+                    "TMPDIR=/var/tmp",
+                    "/sbin/apk",
+                    "add",
+                    "alpine-base",
+                    "linux-lts",
+                    "kernel-hooks",
+                    "btrfs-progs",
+                    "openrc",
+                    "busybox-openrc",
+                    "akms",
+                    "linux-lts-dev",
+                    "xz",
+                    arch["qemu_system"],
+                    "qemu-img",
+                    "libvirt-daemon",
+                    "libvirt-client",
+                    arch["alpine_efi_pkg"],
+                    "swtpm",
+                    "virt-install",
+                    "podman",
+                    "distrobox",
+                    "fuse-overlayfs",
+                    "kbd",
+                    "eudev",
+                    "libinput",
+                    "xf86-input-libinput",
+                    "zsh",
+                    "git",
+                    "etckeeper",
+                    "curl",
+                    "ncurses",
+                    "starship",
+                    "chrony",
+                    "chrony-openrc",
+                    FLATPAK_PACKAGE,
+                    "zram-init",
+                    "zram-init-openrc",
+                    "bash-completion",
+                    "command-not-found",
+                    "fontconfig",
+                    "font-carlito",
+                    "font-croscore",
+                    "font-noto",
                     *alpine_amd_gpu_packages,
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),
@@ -2707,7 +2884,7 @@ def bootstrap_distro(
                     lines = conf_text.splitlines()
                     for index, line in enumerate(lines):
                         if line.startswith("features=") and "btrfs" not in line:
-                            lines[index] = line.rstrip()[:-1] + " btrfs\""
+                            lines[index] = line.rstrip()[:-1] + ' btrfs"'
                             break
                     mkinitfs_conf.write_text("\n".join(lines) + "\n")
                 elif "btrfs" not in conf_text:
@@ -2715,7 +2892,8 @@ def bootstrap_distro(
             chroot_run(
                 target,
                 [
-                    "sh", "-c",
+                    "sh",
+                    "-c",
                     'set -e; kver="$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1)"; '
                     'test -n "$kver"; mkinitfs -o /boot/initramfs-lts "$kver"',
                 ],
@@ -2809,12 +2987,8 @@ def setup_refind_and_shim(
     efi_mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", p_efi, str(efi_mnt)])
     uuid_btrfs = subprocess.check_output(["blkid", "-s", "UUID", "-o", "value", p_btrfs], text=True).strip()
-    partuuid_btrfs = subprocess.check_output(
-        ["blkid", "-s", "PARTUUID", "-o", "value", p_btrfs], text=True
-    ).strip()
-    partuuid_boot = subprocess.check_output(
-        ["blkid", "-s", "PARTUUID", "-o", "value", p_boot], text=True
-    ).strip()
+    partuuid_btrfs = subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_btrfs], text=True).strip()
+    subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_boot], text=True).strip()
     shim_name = f"shim{sfx}.efi"
     mm_name = f"mm{sfx}.efi"
     grub_name = f"grub{sfx}.efi"
@@ -2872,13 +3046,18 @@ def setup_refind_and_shim(
         copy_efi_file(btrfs_drv_src, drivers_dst / f"btrfs_{sfx}.efi")
 
     signed_refind = refind_dir / grub_name
-    run([
-        "sbsign",
-        "--key", str(mok["key"]),
-        "--cert", str(mok["crt"]),
-        "--output", str(signed_refind),
-        str(refind_bin),
-    ])
+    run(
+        [
+            "sbsign",
+            "--key",
+            str(mok["key"]),
+            "--cert",
+            str(mok["crt"]),
+            "--output",
+            str(signed_refind),
+            str(refind_bin),
+        ]
+    )
     copy_efi_file(shim_src, refind_dir / shim_name)
     copy_efi_file(shim_src, boot_fallback_dir / boot_fallback_name)
     copy_efi_file(signed_refind, boot_fallback_dir / grub_name)
@@ -2889,13 +3068,18 @@ def setup_refind_and_shim(
 
     btrfs_drv = drivers_dst / f"btrfs_{sfx}.efi"
     if btrfs_drv.exists():
-        run([
-            "sbsign",
-            "--key", str(mok["key"]),
-            "--cert", str(mok["crt"]),
-            "--output", str(btrfs_drv),
-            str(btrfs_drv),
-        ])
+        run(
+            [
+                "sbsign",
+                "--key",
+                str(mok["key"]),
+                "--cert",
+                str(mok["crt"]),
+                "--output",
+                str(btrfs_drv),
+                str(btrfs_drv),
+            ]
+        )
 
     stanzas = [
         f"# Generated by Multi-Distro {arch['family']} Secure Boot Installer",
@@ -2915,12 +3099,9 @@ def setup_refind_and_shim(
             print(f"Warning: No kernel/initrd pair found for {d['name']}; skipping rEFInd stanza.")
             continue
         if dtype == "fedora":
-            volume_id = partuuid_efi = subprocess.check_output(
-                ["blkid", "-s", "PARTUUID", "-o", "value", p_efi], text=True
-            ).strip()
+            volume_id = subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_efi], text=True).strip()
             options = (
-                f"root=UUID={uuid_btrfs} rootflags=subvol={did}/@ "
-                f"nvme_core.default_ps_max_latency_us=0 rw quiet rhgb"
+                f"root=UUID={uuid_btrfs} rootflags=subvol={did}/@ nvme_core.default_ps_max_latency_us=0 rw quiet rhgb"
             )
             kernel_name = Path(kernel).name
             initrd_name = Path(initrd).name
@@ -2939,15 +3120,17 @@ def setup_refind_and_shim(
                 f"modules=sd-mod,usb-storage,btrfs rootfstype=btrfs "
                 f"console=tty1 console=ttyS0,115200n8 rw"
             )
-        stanzas.extend([
-            f'menuentry "{d["name"]} (Secure Boot)" {{',
-            f"    volume {volume_id}",
-            f"    loader {kernel}",
-            f"    initrd {initrd}",
-            f'    options "{options}"',
-            "}",
-            "",
-        ])
+        stanzas.extend(
+            [
+                f'menuentry "{d["name"]} (Secure Boot)" {{',
+                f"    volume {volume_id}",
+                f"    loader {kernel}",
+                f"    initrd {initrd}",
+                f'    options "{options}"',
+                "}",
+                "",
+            ]
+        )
 
     (refind_dir / "refind.conf").write_text("\n".join(stanzas))
 
@@ -2955,13 +3138,21 @@ def setup_refind_and_shim(
         print("\n--- Queuing Local MOK for UEFI MokManager Enrollment on First Reboot ---")
         pw = user_cfg["password"]
         run(["mokutil", "--import", str(mok["der"])], input_text=f"{pw}\n{pw}\n", check=False)
-        run([
-            "efibootmgr", "--create",
-            "--disk", disk,
-            "--part", "1",
-            "--label", f"rEFInd Secure Boot ({arch['family']})",
-            "--loader", f"\\EFI\\refind\\{shim_name}",
-        ], check=False)
+        run(
+            [
+                "efibootmgr",
+                "--create",
+                "--disk",
+                disk,
+                "--part",
+                "1",
+                "--label",
+                f"rEFInd Secure Boot ({arch['family']})",
+                "--loader",
+                f"\\EFI\\refind\\{shim_name}",
+            ],
+            check=False,
+        )
 
     if os.path.ismount(boot_mnt):
         run(["umount", str(boot_mnt)])
