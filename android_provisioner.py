@@ -12,6 +12,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+DYNAMIC_PARTITIONS: Final[tuple[str, ...]] = ("system", "vendor", "product", "odm", "system_ext")
+
 @dataclass(frozen=True)
 class ExtractedAndroidArtifacts:
     kernel: Path
@@ -350,3 +352,75 @@ def merge_vendor_boot_ramdisk(
         dtb_path.write_bytes(data[dtb_off : dtb_off + dtb_size])
 
     return merged_initrd, dtb_path
+
+def extract_and_build_super_from_payload(
+    payload_bin: Path,
+    staging_dir: Path,
+    payload_dumper_bin: Path,
+) -> tuple[Path, Path | None, Path]:
+    """Extracts OTA payload.bin and builds a dynamic super.img via lpmake."""
+    ota_out = staging_dir / "ota_extracted"
+    ota_out.mkdir(parents=True, exist_ok=True)
+
+    # 1. Extract all partitions from payload.bin
+    run_cmd([
+        str(payload_dumper_bin),
+        "-o",
+        str(ota_out),
+        str(payload_bin),
+    ])
+
+    boot_img = ota_out / "boot.img"
+    if not boot_img.exists():
+        raise FileNotFoundError("boot.img missing after payload.bin extraction")
+
+    vendor_boot_img = ota_out / "vendor_boot.img"
+    resolved_vendor_boot = vendor_boot_img if vendor_boot_img.exists() else None
+
+    # 2. Collect present dynamic logical partitions and calculate total size
+    found_parts: list[tuple[str, Path, int]] = []
+    total_logical_bytes = 0
+    for part_name in DYNAMIC_PARTITIONS:
+        part_img = ota_out / f"{part_name}.img"
+        if part_img.exists() and part_img.stat().st_size > 0:
+            size = part_img.stat().st_size
+            found_parts.append((part_name, part_img, size))
+            total_logical_bytes += size
+
+    if not found_parts:
+        raise FileNotFoundError("No dynamic logical partitions (system/vendor) found in payload.bin")
+
+    # 3. Assemble raw super.img (add 64 MiB metadata/alignment headroom, rounded to 4 MiB)
+    super_img = staging_dir / "super.img"
+    raw_super_size = ((total_logical_bytes + (64 * 1024 * 1024)) + 0x3FFFFF) & ~0x3FFFFF
+
+    lpmake_cmd: list[str] = [
+        "lpmake",
+        "--metadata-size",
+        "65536",
+        "--super-name",
+        "super",
+        "--metadata-slots",
+        "2",
+        "--device",
+        f"super:{raw_super_size}",
+        "--group",
+        f"main:{total_logical_bytes}",
+    ]
+
+    for part_name, part_img, size in found_parts:
+        lpmake_cmd.extend([
+            "--partition",
+            f"{part_name}:readonly:{size}:main",
+            "--image",
+            f"{part_name}={part_img}",
+        ])
+
+    lpmake_cmd.extend(["--output", str(super_img)])
+    run_cmd(lpmake_cmd)
+
+    # Clean up intermediate extracted images to save /var/tmp space
+    for _, part_img, _ in found_parts:
+        part_img.unlink(missing_ok=True)
+
+    return boot_img, resolved_vendor_boot, super_img
