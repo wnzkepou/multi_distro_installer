@@ -1,8 +1,10 @@
 import os
 import struct
 import subprocess
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +15,21 @@ from multiboot_common import (
     remove_android_refind_stanza,
     upsert_android_refind_stanza,
 )
+
+
+def _write_android_boot_v3(path: Path) -> tuple[bytes, bytes]:
+    page_size = 4096
+    kernel = b"test-kernel"
+    ramdisk = b"test-ramdisk"
+    ramdisk_offset = page_size * 2
+    image = bytearray(ramdisk_offset + len(ramdisk))
+    image[:8] = b"ANDROID!"
+    struct.pack_into("<II", image, 8, len(kernel), len(ramdisk))
+    struct.pack_into("<I", image, 40, 3)
+    image[page_size : page_size + len(kernel)] = kernel
+    image[ramdisk_offset : ramdisk_offset + len(ramdisk)] = ramdisk
+    path.write_bytes(image)
+    return kernel, ramdisk
 
 
 class AndroidProvisionerTests(unittest.TestCase):
@@ -45,6 +62,87 @@ class AndroidProvisionerTests(unittest.TestCase):
             image = Path(temp_dir) / "super.img"
             image.write_bytes(header)
             self.assertEqual(android_provisioner.super_image_expanded_size(image), 12288)
+
+    def test_extract_android_artifacts_from_local_image_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            image_dir = root / "IMAGES"
+            image_dir.mkdir()
+            kernel, ramdisk = _write_android_boot_v3(image_dir / "boot.img")
+            (image_dir / "super.img").write_bytes(b"raw-super-image")
+
+            artifacts = android_provisioner.extract_aosp_release_archive(root, root / "staging")
+
+            self.assertEqual(artifacts.kernel.read_bytes(), kernel)
+            self.assertEqual(artifacts.initrd.read_bytes(), ramdisk)
+            self.assertEqual(artifacts.super_img.read_bytes(), b"raw-super-image")
+
+    def test_extract_android_artifacts_from_tar_archive(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_dir = root / "images"
+            source_dir.mkdir()
+            kernel, ramdisk = _write_android_boot_v3(source_dir / "boot.img")
+            super_img = source_dir / "super.img"
+            super_img.write_bytes(b"raw-super-image")
+            archive_path = root / "android.tar.xz"
+            with tarfile.open(archive_path, "w:xz") as archive:
+                archive.add(source_dir / "boot.img", arcname="IMAGES/boot.img")
+                archive.add(super_img, arcname="IMAGES/super.img")
+
+            artifacts = android_provisioner.extract_aosp_release_archive(archive_path, root / "staging")
+
+            self.assertEqual(artifacts.kernel.read_bytes(), kernel)
+            self.assertEqual(artifacts.initrd.read_bytes(), ramdisk)
+            self.assertEqual(artifacts.super_img.read_bytes(), b"raw-super-image")
+
+    def test_extract_android_artifacts_from_fastboot_zip(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_dir = root / "images"
+            source_dir.mkdir()
+            kernel, ramdisk = _write_android_boot_v3(source_dir / "boot.img")
+            super_img = source_dir / "super.img"
+            super_img.write_bytes(b"raw-super-image")
+            archive_path = root / "android-fastboot.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.write(source_dir / "boot.img", "images/boot.img")
+                archive.write(super_img, "images/super.img")
+
+            artifacts = android_provisioner.extract_aosp_release_archive(archive_path, root / "staging")
+
+            self.assertEqual(artifacts.kernel.read_bytes(), kernel)
+            self.assertEqual(artifacts.initrd.read_bytes(), ramdisk)
+            self.assertEqual(artifacts.super_img.read_bytes(), b"raw-super-image")
+
+    def test_payload_directory_detection_does_not_remove_source_payload(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_dir = root / "android"
+            source_dir.mkdir()
+            payload = source_dir / "payload.bin"
+            payload.write_bytes(b"ota-payload")
+            boot_img = source_dir / "boot.img"
+            _write_android_boot_v3(boot_img)
+            built_super = root / "built-super.img"
+            built_super.write_bytes(b"raw-super-image")
+            dumper = root / "payload-dumper-go"
+            dumper.touch()
+
+            self.assertTrue(android_provisioner.android_source_contains_payload(source_dir))
+            with patch.object(
+                android_provisioner,
+                "extract_and_build_super_from_payload",
+                return_value=(boot_img, None, built_super),
+            ):
+                artifacts = android_provisioner.extract_aosp_release_archive(
+                    source_dir,
+                    root / "staging",
+                    payload_dumper_bin=dumper,
+                )
+
+            self.assertEqual(artifacts.super_img, built_super)
+            self.assertTrue(payload.exists())
 
     def test_boot_image_v2_reads_dtb_size_at_v2_offset(self):
         page_size = 4096

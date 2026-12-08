@@ -6,6 +6,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tarfile
 import time
 import zipfile
 from dataclasses import dataclass
@@ -29,6 +30,11 @@ class ExtractedAndroidArtifacts:
     initrd: Path
     super_img: Path
     dtb: Path | None = None
+
+
+ANDROID_SOURCE_FILES: Final[frozenset[str]] = frozenset(
+    {"boot.img", "vendor_boot.img", "super.img", "super.img.xz", "super.img.gz", "payload.bin"}
+)
 
 
 def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -569,63 +575,48 @@ def extract_and_build_super_from_payload(
 
 
 def extract_aosp_release_archive(
-    archive_path: Path,
+    source_path: Path,
     staging_dir: Path,
     payload_dumper_bin: Path | None = None,
 ) -> ExtractedAndroidArtifacts:
-    """Extracts kernel, initrd, dtb, and super.img from either fastboot or OTA zip."""
+    """Extracts Android artifacts from an image directory, ZIP, or tar archive."""
     staging_dir.mkdir(parents=True, exist_ok=True)
 
-    with zipfile.ZipFile(archive_path, "r") as zf:
-        members: dict[str, str] = {}
-        for member in zf.namelist():
-            if member.endswith("/"):
-                continue
-            name = Path(member).name
-            if name in members:
-                raise ValueError(f"Archive contains ambiguous duplicate filename: {name}")
-            members[name] = member
-
-        def extract_member(name: str) -> Path:
-            destination = staging_dir / name
-            with zf.open(members[name]) as source, destination.open("wb") as target:
-                shutil.copyfileobj(source, target)
-            return destination
-
-        if "payload.bin" in members:
-            if payload_dumper_bin is None or not payload_dumper_bin.exists():
-                raise RuntimeError("Archive contains payload.bin, but payload-dumper-go binary was not provided")
-            payload_path = extract_member("payload.bin")
-            boot_img, vendor_boot_img, super_img = extract_and_build_super_from_payload(
-                payload_path, staging_dir, payload_dumper_bin
-            )
+    members = _extract_android_source_files(source_path, staging_dir)
+    boot_img: Path
+    vendor_boot_img: Path | None
+    super_img: Path
+    if "payload.bin" in members:
+        if payload_dumper_bin is None or not payload_dumper_bin.exists():
+            raise RuntimeError("Android source contains payload.bin, but payload-dumper-go binary was not provided")
+        payload_path = members["payload.bin"]
+        boot_img, vendor_boot_img, super_img = extract_and_build_super_from_payload(
+            payload_path, staging_dir, payload_dumper_bin
+        )
+        if source_path.is_file() and payload_path == staging_dir / "payload.bin":
             payload_path.unlink(missing_ok=True)
-        else:
-            # Fastboot image archive path (boot.img + super.img[.xz/.gz])
-            if "boot.img" not in members:
-                raise FileNotFoundError(f"Neither payload.bin nor boot.img found in {archive_path}")
+    else:
+        boot_candidate = members.get("boot.img")
+        if boot_candidate is None:
+            raise FileNotFoundError(f"Neither payload.bin nor boot.img found in {source_path}")
+        boot_img = boot_candidate
+        vendor_boot_img = members.get("vendor_boot.img")
 
-            boot_img = extract_member("boot.img")
-            vendor_boot_img = extract_member("vendor_boot.img") if "vendor_boot.img" in members else None
+        super_key = next((name for name in ("super.img", "super.img.xz", "super.img.gz") if name in members), None)
+        if super_key is None:
+            raise FileNotFoundError(f"super.img(.xz/.gz) not found in {source_path}")
 
-            super_key = next(
-                (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
-                None,
-            )
-            if not super_key:
-                raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
-
-            extracted_super = extract_member(super_key)
-            super_img = staging_dir / "super.img"
-
+        extracted_super = members[super_key]
+        super_img = staging_dir / "super.img"
+        if extracted_super != super_img:
             if extracted_super.suffix == ".xz":
                 with lzma.open(extracted_super, "rb") as lzma_source, super_img.open("wb") as dst:
                     shutil.copyfileobj(lzma_source, dst)
-                extracted_super.unlink()
             elif extracted_super.suffix == ".gz":
                 with gzip.open(extracted_super, "rb") as gzip_source, super_img.open("wb") as dst:
                     shutil.copyfileobj(gzip_source, dst)
-                extracted_super.unlink()
+            else:
+                shutil.copy2(extracted_super, super_img)
 
     # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)
     kernel, initrd, dtb = unpack_android_boot_img(boot_img, staging_dir)
@@ -640,3 +631,85 @@ def extract_aosp_release_archive(
         super_img=super_img,
         dtb=dtb,
     )
+
+
+def android_source_contains_payload(source_path: Path) -> bool:
+    """Return whether an image directory or supported archive contains payload.bin."""
+    if source_path.is_dir():
+        return any((root / "payload.bin").is_file() for root in _android_directory_roots(source_path))
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Android source does not exist: {source_path}")
+
+    if zipfile.is_zipfile(source_path):
+        with zipfile.ZipFile(source_path, "r") as archive:
+            return any(_android_member_basename(name) == "payload.bin" for name in archive.namelist())
+    if tarfile.is_tarfile(source_path):
+        with tarfile.open(source_path, "r:*") as archive:
+            return any(
+                member.isfile() and _android_member_basename(member.name) == "payload.bin"
+                for member in archive.getmembers()
+            )
+    raise ValueError(f"Unsupported Android source; expected an image directory, ZIP, or tar archive: {source_path}")
+
+
+def _android_directory_roots(source_path: Path) -> tuple[Path, ...]:
+    roots = (source_path, source_path / "IMAGES")
+    return tuple(root for root in roots if root.is_dir())
+
+
+def _android_member_basename(member_name: str) -> str:
+    return member_name.replace("\\", "/").rsplit("/", maxsplit=1)[-1]
+
+
+def _select_android_members(member_names: list[str]) -> dict[str, str]:
+    selected: dict[str, str] = {}
+    for member_name in member_names:
+        basename = _android_member_basename(member_name)
+        if basename not in ANDROID_SOURCE_FILES:
+            continue
+        if basename in selected:
+            raise ValueError(f"Android source contains ambiguous duplicate filename: {basename}")
+        selected[basename] = member_name
+    return selected
+
+
+def _extract_android_source_files(source_path: Path, staging_dir: Path) -> dict[str, Path]:
+    if source_path.is_dir():
+        selected: dict[str, Path] = {}
+        for root in _android_directory_roots(source_path):
+            for path in root.iterdir():
+                if not path.is_file() or path.name not in ANDROID_SOURCE_FILES:
+                    continue
+                if path.name in selected:
+                    raise ValueError(f"Android source contains ambiguous duplicate filename: {path.name}")
+                selected[path.name] = path
+        return selected
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Android source does not exist: {source_path}")
+
+    extracted: dict[str, Path] = {}
+    if zipfile.is_zipfile(source_path):
+        with zipfile.ZipFile(source_path, "r") as archive:
+            selected_members = _select_android_members(archive.namelist())
+            for name, member_name in selected_members.items():
+                destination = staging_dir / name
+                with archive.open(member_name) as zip_stream, destination.open("wb") as target:
+                    shutil.copyfileobj(zip_stream, target)
+                extracted[name] = destination
+    elif tarfile.is_tarfile(source_path):
+        with tarfile.open(source_path, "r:*") as archive:
+            files = [member for member in archive.getmembers() if member.isfile()]
+            selected_members = _select_android_members([member.name for member in files])
+            members_by_name = {_android_member_basename(member.name): member for member in files}
+            for name in selected_members:
+                member = members_by_name[name]
+                tar_stream = archive.extractfile(member)
+                if tar_stream is None:
+                    raise OSError(f"Could not read Android archive member: {member.name}")
+                destination = staging_dir / name
+                with tar_stream, destination.open("wb") as target:
+                    shutil.copyfileobj(tar_stream, target)
+                extracted[name] = destination
+    else:
+        raise ValueError(f"Unsupported Android source; expected an image directory, ZIP, or tar archive: {source_path}")
+    return extracted

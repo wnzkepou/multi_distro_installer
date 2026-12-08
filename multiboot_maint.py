@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import sys
 import time
-import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,6 +13,7 @@ import multi_distro_installer as installer
 from android_provisioner import (
     allocate_android_gpt_partitions,
     android_partition_labels,
+    android_source_contains_payload,
     extract_aosp_release_archive,
     format_and_flash_android_partitions,
     shrink_btrfs_pool_for_android,
@@ -337,10 +337,10 @@ def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
         print("Error: Missing EFI or MULTIBOOT_POOL partition.")
         return
 
-    archive_text = input("Path to local Android fastboot/image or OTA ZIP: ").strip()
-    archive_path = Path(archive_text).expanduser()
-    if not archive_path.is_file():
-        print(f"Android archive does not exist: {archive_path}")
+    source_text = input("Path to Android image directory, fastboot ZIP, OTA ZIP, or tar archive: ").strip()
+    source_path = Path(source_text).expanduser()
+    if not source_path.exists():
+        print(f"Android source does not exist: {source_path}")
         return
 
     while True:
@@ -357,8 +357,7 @@ def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
     arch = installer.get_arch_spec()["family"]
     installer.prepare_installer_cache()
     staging_dir = CACHE_DIR / "android"
-    with zipfile.ZipFile(archive_path) as archive:
-        has_payload = any(Path(name).name == "payload.bin" for name in archive.namelist())
+    has_payload = android_source_contains_payload(source_path)
     if has_payload and shutil.which("lpmake") is None:
         print("Android OTA provisioning requires the lpmake host tool.")
         return
@@ -368,7 +367,7 @@ def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
             arch,
             persistent_cache_dir=POOL_MNT / "shared" / "@libvirt" / ".multiboot_installer_cache",
         )
-    artifacts = extract_aosp_release_archive(archive_path, staging_dir, payload_dumper_bin=payload_dumper)
+    artifacts = extract_aosp_release_archive(source_path, staging_dir, payload_dumper_bin=payload_dumper)
     validate_android_efi_kernel(artifacts.kernel, arch)
     with artifacts.super_img.open("rb") as super_file:
         is_sparse_super = super_file.read(4) == b"\x3a\xff\x26\xed"
