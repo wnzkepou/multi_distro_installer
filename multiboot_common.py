@@ -1,7 +1,12 @@
+from __future__ import annotations
+
 import platform
 import subprocess
 from collections.abc import Sequence
 from os import PathLike
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
 
 VIRTIO_WIN_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 FLATPAK_PACKAGE = "flatpak"
@@ -74,6 +79,30 @@ _INSTALLER_ARCH_KEYS = (
 )
 
 _VM_ARCH_KEYS = ("family", "libvirt_arch", "machine", "win_arch", "driver_arch", "tpm_model")
+# Fixed PARTLABEL names for single-install AOSP compatibility
+ANDROID_OS_ID: Final[str] = "android_aosp"
+# Fixed PARTLABEL names for single-install AOSP compatibility
+ANDROID_GPT_SPECS: Final[list[tuple[str, int]]] = [
+    ("misc", 4),          # 4 MiB zeroed BCB
+    ("metadata", 32),     # 32 MiB ext4 for fs_mgr / dynamic partition state
+    ("super", 8192),      # 8 GiB raw slice for simg2img super.img
+]
+ANDROID_DATA_LABEL: Final[str] = "userdata"
+ANDROID_MIN_DATA_MIB: Final[int] = 16384  # 16 GiB minimum /data
+
+# Additional host tools to verify in preflight_check()
+ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
+    # binary: (fedora_pkg, debian_pkg)
+    "simg2img": ("android-tools", "android-sdk-libsparse-utils"),
+    "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
+}
+
+@dataclass(frozen=True)
+class AndroidArchConfig:
+    arch: str
+    kernel_name: str
+    boot_hardware: str
+    extra_cmdline: str
 
 
 def _get_architecture_spec() -> dict[str, str]:
@@ -93,6 +122,20 @@ def get_vm_arch_spec() -> dict[str, str]:
     spec = _get_architecture_spec()
     return {key: spec[key] for key in _VM_ARCH_KEYS}
 
+def get_android_arch_config(arch: str) -> AndroidArchConfig:
+    if arch in ("aarch64", "arm64"):
+        return AndroidArchConfig(
+            arch="arm64",
+            kernel_name="Image",
+            boot_hardware="android_arm64",
+            extra_cmdline="androidboot.selinux=permissive",
+        )
+    return AndroidArchConfig(
+        arch="amd64",
+        kernel_name="kernel",
+        boot_hardware="android_x86_64",
+        extra_cmdline="androidboot.selinux=permissive",
+    )
 
 def run_command(
     cmd: Sequence[str | PathLike[str]],
