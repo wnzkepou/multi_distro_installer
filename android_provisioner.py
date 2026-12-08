@@ -424,3 +424,69 @@ def extract_and_build_super_from_payload(
         part_img.unlink(missing_ok=True)
 
     return boot_img, resolved_vendor_boot, super_img
+
+def extract_aosp_release_archive(
+    archive_path: Path,
+    staging_dir: Path,
+    payload_dumper_bin: Path | None = None,
+) -> ExtractedAndroidArtifacts:
+    """Extracts kernel, initrd, dtb, and super.img from either fastboot or OTA zip."""
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        members = {Path(name).name: name for name in zf.namelist() if not name.endswith("/")}
+
+        if "payload.bin" in members:
+            if payload_dumper_bin is None or not payload_dumper_bin.exists():
+                raise RuntimeError(
+                    "Archive contains payload.bin, but payload-dumper-go binary was not provided"
+                )
+            payload_path = Path(zf.extract(members["payload.bin"], staging_dir))
+            boot_img, vendor_boot_img, super_img = extract_and_build_super_from_payload(
+                payload_path, staging_dir, payload_dumper_bin
+            )
+            payload_path.unlink(missing_ok=True)
+        else:
+            # Fastboot image archive path (boot.img + super.img[.xz/.gz])
+            if "boot.img" not in members:
+                raise FileNotFoundError(f"Neither payload.bin nor boot.img found in {archive_path}")
+
+            boot_img = Path(zf.extract(members["boot.img"], staging_dir))
+            vendor_boot_img = (
+                Path(zf.extract(members["vendor_boot.img"], staging_dir))
+                if "vendor_boot.img" in members
+                else None
+            )
+
+            super_key = next(
+                (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
+                None,
+            )
+            if not super_key:
+                raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
+
+            extracted_super = Path(zf.extract(members[super_key], staging_dir))
+            super_img = staging_dir / "super.img"
+
+            if extracted_super.suffix == ".xz":
+                with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_super.unlink()
+            elif extracted_super.suffix == ".gz":
+                with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_super.unlink()
+
+    # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)
+    kernel, initrd, dtb = unpack_android_boot_img(boot_img, staging_dir)
+    if vendor_boot_img is not None:
+        initrd, vendor_dtb = merge_vendor_boot_ramdisk(vendor_boot_img, initrd, staging_dir)
+        if vendor_dtb is not None:
+            dtb = vendor_dtb
+
+    return ExtractedAndroidArtifacts(
+        kernel=kernel,
+        initrd=initrd,
+        super_img=super_img,
+        dtb=dtb,
+    )
