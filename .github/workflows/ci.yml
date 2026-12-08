@@ -63,7 +63,8 @@ jobs:
               assert vm_info["machine"] == "q35"
               assert vm_info["tpm_model"] == "tpm-crb"
 
-          assert len(inst.DISTROS) == 6
+          assert len(inst.DISTROS) == 7
+          assert inst.DISTROS["7"]["id"] == "android_aosp"
           PY
   android-contract:
     runs-on: debian-stable
@@ -80,7 +81,7 @@ jobs:
       - name: Install validation tools
         run: python -m pip install mypy
       - name: Mypy
-        run: mypy --platform linux android_provisioner.py multiboot_common.py multiboot_maint.py
+        run: mypy --platform linux android_provisioner.py multiboot_common.py multi_distro_installer.py multiboot_maint.py
       - name: Android tests
         env:
           ANDROID_TEST_ARCH: ${{ matrix.android_arch }}

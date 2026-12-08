@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import multi_distro_installer as installer
 from android_provisioner import (
+    AndroidInstallRequest,
     allocate_android_gpt_partitions,
     android_partition_labels,
     android_source_contains_payload,
@@ -157,18 +158,27 @@ def rollback_os():
     print(f"Previous root preserved at '{os_id}/@_pre_rollback_{ts}'.")
 
 
-def wipe_single_os(p_efi: str):
+def wipe_single_os(p_efi: str, p_btrfs: str):
     os_folders = list_installed_os_folders()
-    if not os_folders:
+    android_disk = _android_disk_from_pool_partition(p_btrfs) if p_btrfs else None
+    has_android = bool(android_disk and _android_partitions_exist(android_disk))
+    if not os_folders and not has_android:
         print("No installed OS folders found.")
         return
 
-    print("\nSelect OS folder to WIPE (shared/@projects, shared/@containers, shared/@libvirt remain untouched):")
+    print("\nSelect OS target to WIPE (shared/@projects, shared/@containers, shared/@libvirt remain untouched):")
     for idx, name in enumerate(os_folders, 1):
         print(f"  [{idx}] {name}")
+    if has_android:
+        print(f"  [{len(os_folders) + 1}] Android (GPT partitions)")
     choice = input("Choice: ").strip()
-    if not choice.isdigit() or not (1 <= int(choice) <= len(os_folders)):
+    max_choice = len(os_folders) + int(has_android)
+    if not choice.isdigit() or not (1 <= int(choice) <= max_choice):
         print("Invalid selection.")
+        return
+
+    if has_android and int(choice) == len(os_folders) + 1:
+        wipe_android(p_efi, p_btrfs)
         return
 
     os_id = os_folders[int(choice) - 1]
@@ -209,6 +219,9 @@ def add_or_reinstall_single_os(p_efi: str, p_boot: str, p_btrfs: str):
 
     installer.prepare_installer_cache()
     distro = installer.select_distros(single_mode=True)[0]
+    if distro["type"] == "android":
+        install_or_reinstall_android(p_efi, p_btrfs)
+        return
     os_id = distro["id"]
 
     if is_os_currently_booted(os_id):
@@ -332,16 +345,12 @@ def _ensure_android_mok_enrollment(mok: dict[str, Path]) -> bool:
     return True
 
 
-def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
-    if not p_efi or not p_btrfs:
-        print("Error: Missing EFI or MULTIBOOT_POOL partition.")
-        return
-
+def prepare_android_installation() -> AndroidInstallRequest | None:
     source_text = input("Path to Android image directory, fastboot ZIP, OTA ZIP, or tar archive: ").strip()
     source_path = Path(source_text).expanduser()
     if not source_path.exists():
         print(f"Android source does not exist: {source_path}")
-        return
+        return None
 
     while True:
         data_text = input(f"Userdata size in MiB (minimum {ANDROID_MIN_DATA_MIB}, default 32768): ").strip()
@@ -353,26 +362,52 @@ def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
             break
         print(f"Enter a whole number of MiB, at least {ANDROID_MIN_DATA_MIB}.")
 
-    disk = _android_disk_from_pool_partition(p_btrfs)
     arch = installer.get_arch_spec()["family"]
     installer.prepare_installer_cache()
     staging_dir = CACHE_DIR / "android"
     has_payload = android_source_contains_payload(source_path)
     if has_payload and shutil.which("lpmake") is None:
-        print("Android OTA provisioning requires the lpmake host tool.")
-        return
+        print("Android payload provisioning requires the lpmake host tool.")
+        return None
     payload_dumper = None
     if has_payload:
+        persistent_cache_dir = (
+            POOL_MNT / "shared" / "@libvirt" / ".multiboot_installer_cache" if os.path.ismount(POOL_MNT) else None
+        )
         payload_dumper = ensure_payload_dumper_go(
             arch,
-            persistent_cache_dir=POOL_MNT / "shared" / "@libvirt" / ".multiboot_installer_cache",
+            persistent_cache_dir=persistent_cache_dir,
         )
     artifacts = extract_aosp_release_archive(source_path, staging_dir, payload_dumper_bin=payload_dumper)
     validate_android_efi_kernel(artifacts.kernel, arch)
     with artifacts.super_img.open("rb") as super_file:
         is_sparse_super = super_file.read(4) == b"\x3a\xff\x26\xed"
     if not _require_android_tools(has_payload, is_sparse_super):
+        return None
+
+    return AndroidInstallRequest(artifacts=artifacts, userdata_mib=userdata_mib)
+
+
+def install_or_reinstall_android(
+    p_efi: str,
+    p_btrfs: str,
+    request: AndroidInstallRequest | None = None,
+    mok: dict[str, Path] | None = None,
+    mok_import_queued: bool | None = None,
+) -> None:
+    if not p_efi or not p_btrfs:
+        print("Error: Missing EFI or MULTIBOOT_POOL partition.")
         return
+
+    request = request or prepare_android_installation()
+    if request is None:
+        return
+
+    disk = _android_disk_from_pool_partition(p_btrfs)
+    arch = installer.get_arch_spec()["family"]
+    artifacts = request.artifacts
+    userdata_mib = request.userdata_mib
+
     super_mib = android_super_partition_mib(super_image_expanded_size(artifacts.super_img))
     total_android_mib = sum(size for _, size in ANDROID_GPT_SPECS) + super_mib + userdata_mib + 64
 
@@ -383,8 +418,10 @@ def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
             print("Android reinstall cancelled.")
             return
 
-    mok = installer.generate_local_mok()
-    mok_import_queued = _ensure_android_mok_enrollment(mok)
+    if mok is None:
+        mok = installer.generate_local_mok()
+    if mok_import_queued is None:
+        mok_import_queued = _ensure_android_mok_enrollment(mok)
     mounted_here = _mount_android_efi(p_efi)
     partition_change_attempted = False
     try:
@@ -845,7 +882,7 @@ def main():
             print("\n=== Multi-Distro Btrfs Rollback & Maintenance Helper ===")
             print("  [1] Inspect Btrfs pool & Snapper snapshots")
             print("  [2] Atomic Snapper rollback (<os_folder>/@)")
-            print("  [3] Wipe a single OS (<os_folder> + swapfile + rEFInd entry)")
+            print("  [3] Wipe a single OS (including Android GPT partitions)")
             print("  [4] Repair Alpine kernel signatures & sync rEFInd entries")
             print("  [5] Add / Reinstall a single OS into existing pool")
             print("  [6] Enable Alpine Community repositories")
@@ -867,7 +904,7 @@ def main():
             elif choice == "2":
                 rollback_os()
             elif choice == "3":
-                wipe_single_os(p_efi)
+                wipe_single_os(p_efi, p_btrfs)
             elif choice == "4":
                 sync_refind_kernels(p_efi, p_boot, p_btrfs)
             elif choice == "5":

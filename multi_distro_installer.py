@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
+from android_provisioner import AndroidInstallRequest
 from multiboot_common import (
     EXTREPO_PACKAGE,
     FLATHUB_REMOTE_NAME,
@@ -257,6 +258,16 @@ DISTROS: dict[str, DistroConfig] = {
         "dm_subvol": None,
         "dm_mount": None,
         "swap_gb": 4,
+    },
+    "7": {
+        "id": "android_aosp",
+        "name": "Android (AOSP / LineageOS)",
+        "type": "android",
+        "desktop": "Android",
+        "dm": None,
+        "dm_subvol": None,
+        "dm_mount": None,
+        "swap_gb": 0,
     },
 }
 
@@ -824,6 +835,16 @@ def prompt_user_config(include_mok_note: bool = True) -> dict:
     return {"username": username, "password": pw1, "uid": 1000, "gid": 1000}
 
 
+def prompt_mok_enrollment_password() -> str:
+    print("\n--- Configure Temporary MOK Enrollment Password ---")
+    while True:
+        password = getpass.getpass("Set a temporary MOK enrollment password: ")
+        confirmation = getpass.getpass("Confirm the MOK enrollment password: ")
+        if password and password == confirmation:
+            return password
+        print("Passwords did not match or were empty.")
+
+
 def generate_local_mok() -> dict[str, Path]:
     """Loads existing MOK from cache or running OS (/etc/secureboot-mok), or generates a new one."""
     MOK_DIR.mkdir(parents=True, exist_ok=True)
@@ -993,12 +1014,12 @@ def select_distros(single_mode: bool = False) -> list[DistroConfig]:
         print(f"  [{key}] {info['name']} ({info['id']})")
 
     if single_mode:
-        choice = input("\nEnter single system number (e.g., 6): ").strip()
+        choice = input("\nEnter single system number (e.g., 7): ").strip()
         if choice not in DISTROS:
             sys.exit("Invalid system selection.")
         return [DISTROS[choice]]
 
-    choices = input("\nEnter comma-separated numbers (e.g., 1,3,6): ").strip().split(",")
+    choices = input("\nEnter comma-separated numbers (e.g., 1,3,7): ").strip().split(",")
     selected = [DISTROS[c.strip()] for c in choices if c.strip() in DISTROS]
     if not selected:
         sys.exit("No valid systems selected. Exiting.")
@@ -1088,7 +1109,8 @@ def create_btrfs_subvolumes(p_btrfs: str, selected_distros: list[DistroConfig]):
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
     ensure_shared_subvolumes(top_mnt)
     for d in selected_distros:
-        create_single_os_subvolumes(top_mnt, d)
+        if d["type"] != "android":
+            create_single_os_subvolumes(top_mnt, d)
     run(["umount", str(top_mnt)])
 
 
@@ -3159,29 +3181,68 @@ def setup_refind_and_shim(
     run(["umount", str(efi_mnt)])
 
 
+def install_selected_android(
+    p_efi: str,
+    p_btrfs: str,
+    request: AndroidInstallRequest,
+    mok: dict[str, Path],
+) -> None:
+    import multiboot_maint as maintenance
+
+    maintenance.POOL_MNT = MOUNT_ROOT / "btrfs_top"
+    try:
+        maintenance.mount_pool(p_btrfs)
+        maintenance.install_or_reinstall_android(
+            p_efi,
+            p_btrfs,
+            request=request,
+            mok=mok,
+            mok_import_queued=True,
+        )
+    finally:
+        maintenance.unmount_all()
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit("Run this installer as root.")
     prepare_installer_cache()
     preflight_check()
-    font_policy = select_font_policy()
-    install_rocm, install_rocm_dev = select_rocm_options()
     disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
-    check_and_wipe_disk(disk)
     selected_distros = select_distros(single_mode=False)
-    user_cfg = prompt_user_config()
+    linux_distros = [distro for distro in selected_distros if distro["type"] != "android"]
+    android_request: AndroidInstallRequest | None = None
+    if any(distro["type"] == "android" for distro in selected_distros):
+        from multiboot_maint import prepare_android_installation
+
+        android_request = prepare_android_installation()
+        if android_request is None:
+            sys.exit("Android preflight failed. The target disk has not been modified.")
+
+    if linux_distros:
+        font_policy = select_font_policy()
+        install_rocm, install_rocm_dev = select_rocm_options()
+        user_cfg = prompt_user_config()
+    else:
+        font_policy = FONT_POLICY_ALTERNATIVES
+        install_rocm, install_rocm_dev = False, False
+        user_cfg = {"password": prompt_mok_enrollment_password()}
+
+    check_and_wipe_disk(disk)
     mok = generate_local_mok()
     p_efi, p_boot, p_btrfs = create_partitions(disk)
     create_btrfs_subvolumes(p_btrfs, selected_distros)
     boot_entries = []
 
-    for distro in selected_distros:
+    for distro in linux_distros:
         entry = bootstrap_distro(
             p_efi, p_boot, p_btrfs, distro, user_cfg, mok, font_policy, install_rocm, install_rocm_dev
         )
         boot_entries.append(entry)
 
     setup_refind_and_shim(disk, p_efi, p_boot, p_btrfs, boot_entries, mok, user_cfg)
+    if android_request is not None:
+        install_selected_android(p_efi, p_btrfs, android_request, mok)
     print("\n=== Installation Complete ===")
     print("Btrfs hierarchy ready: shared/@projects, shared/@containers, shared/@libvirt (nodatacow), shared/@swap")
 

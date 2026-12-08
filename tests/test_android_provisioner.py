@@ -76,6 +76,8 @@ class AndroidProvisionerTests(unittest.TestCase):
             self.assertEqual(artifacts.kernel.read_bytes(), kernel)
             self.assertEqual(artifacts.initrd.read_bytes(), ramdisk)
             self.assertEqual(artifacts.super_img.read_bytes(), b"raw-super-image")
+            self.assertEqual(artifacts.super_img.parent, root / "staging")
+            self.assertEqual((image_dir / "super.img").read_bytes(), b"raw-super-image")
 
     def test_extract_android_artifacts_from_tar_archive(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -32,6 +32,12 @@ class ExtractedAndroidArtifacts:
     dtb: Path | None = None
 
 
+@dataclass(frozen=True)
+class AndroidInstallRequest:
+    artifacts: ExtractedAndroidArtifacts
+    userdata_mib: int
+
+
 ANDROID_SOURCE_FILES: Final[frozenset[str]] = frozenset(
     {"boot.img", "vendor_boot.img", "super.img", "super.img.xz", "super.img.gz", "payload.bin"}
 )
@@ -682,7 +688,10 @@ def _extract_android_source_files(source_path: Path, staging_dir: Path) -> dict[
                     continue
                 if path.name in selected:
                     raise ValueError(f"Android source contains ambiguous duplicate filename: {path.name}")
-                selected[path.name] = path
+                destination = staging_dir / path.name
+                if path.resolve() != destination.resolve():
+                    shutil.copy2(path, destination)
+                selected[path.name] = destination
         return selected
     if not source_path.is_file():
         raise FileNotFoundError(f"Android source does not exist: {source_path}")

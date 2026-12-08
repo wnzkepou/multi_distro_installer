@@ -9,7 +9,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Dual-Architecture Support (arm64 & amd64): Automatically detects host CPU architecture (aarch64/arm64 or x86_64/amd64) and configures matching UEFI shims (`shimaa64.efi` / `shimx64.efi`), rEFInd binaries, package architectures, QEMU machine types (`virt` / `q35`), and UEFI VM firmware (`AAVMF` / `OVMF`).
 - Automated Preflight & Self-Bootstrapping (`preflight_check`): Validates UEFI boot mode, verifies `btrfs-progs >= 6.1`, auto-installs missing host CLI tools (`debootstrap`, `sbsigntools`, `mokutil`, `efibootmgr`) via `dnf`/`apt-get`, and stages upstream rEFInd (0.14.2) binaries and Btrfs EFI drivers.
 - AMDGPU & ROCm: Always installs native AMD firmware and Mesa graphics packages and uses the distro kernel's `amdgpu` driver. Debian also installs `firmware-misc-nonfree`. ROCm runtime installation is optional; ROCm development support (HIP compiler and headers, plus available rocBLAS, hipBLAS, MIOpen, FFT, RCCL, and rocRAND libraries) is a suboption. Fedora and Debian install selected packages from their configured distro repositories, with Debian checking architecture-specific availability; no custom AMD repository is added. Alpine enables OpenRC's `modules` service at boot and configures `amdgpu` through `/etc/modules-load.d`; Alpine 3.24 currently has no ROCm packages in its configured repositories. The initial user is added to the `video` and `render` groups for GPU device access; group membership takes effect at login.
-- Folder-Isolated Btrfs Subvolume Hierarchy: Every OS lives inside its own top-level directory (`<os_id>/@*`) in `subvolid=5`, eliminating cross-distro file collisions while sharing `shared/@projects`, `shared/@containers`, `shared/@libvirt`, and `shared/@swap`.
+- Folder-Isolated Btrfs Subvolume Hierarchy: Every Linux OS lives inside its own top-level directory (`<os_id>/@*`) in `subvolid=5`, eliminating cross-distro file collisions while sharing `shared/@projects`, `shared/@containers`, `shared/@libvirt`, and `shared/@swap`.
 - Cross-Distro Containers: Installs Podman, Distrobox, and rootless overlay support on Fedora, Debian, and Alpine. Without `--live-root`, `multiboot-distrobox` makes fresh matching release-image containers available for all supported installed OS IDs. `--live-root` can run other installed OS roots with write-through changes, excluding the currently booted OS. Image-based Distrobox containers bind-mount shared `/srv/projects` and keep the default host-home behavior; `--installed-home` optionally uses the selected OS's `@home`.
 - Dual Swap: Keeps the existing per-distro Btrfs swapfile enabled and also configures zram. Fedora checks for `zram-generator-defaults` and installs it if missing; Debian enables `zram-tools` with `PERCENT=50`; Alpine enables `zram-init` through OpenRC with a zram swap sized to half of detected RAM.
 - End-to-End UEFI Secure Boot: Chains Microsoft-CA-signed shim → locally MOK-signed rEFInd (`grub<arch>.efi`) + MOK-signed `btrfs_<arch>.efi` → signed kernels. Fedora enables akmods with the enrolled MOK key; Debian installs DKMS, build tools, and kernel headers and enables DKMS builds for all installed kernels with MOK signing. Alpine installs AKMS and LTS kernel development files, then signs AKMS modules after kernel rebuilds and before boot; it also re-signs LTS kernel updates through `kernel-hooks`.
@@ -31,7 +31,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Alpine Community Repository: Enables the Community repository before package installation for both Alpine variants.
 - Alpine XFCE: Installs X.Org, LightDM's OpenRC service, `elogind`, and D-Bus; enables the services LightDM needs to start a graphical session.
 - Alpine Kernel Updates: Installs `kernel-hooks` and signs updated LTS kernels with the enrolled MOK; the maintenance helper can repair an unsigned kernel after `setup-alpine`.
-- Optional Android Images: After installing a Linux system, the maintenance helper can provision or remove a LineageOS/AOSP image directory, fastboot ZIP, OTA ZIP, or tar archive in GPT partitions after shrinking and later reclaiming space from `MULTIBOOT_POOL`. Android kernels must be architecture-matched UEFI-stub PE/COFF images; unsupported kernels are rejected before disk changes. Supported kernels are signed and verified with the local MOK and added to rEFInd; userdata is at least 16 GiB. This direct EFI-kernel boot path does not provide U-Boot-managed A/B slot switching.
+- Android as an install target: Select Android alongside Fedora, Debian, and Alpine during fresh installation. Supply a compatible LineageOS/AOSP image directory, fastboot ZIP, OTA ZIP, or tar archive before the target disk is changed. Android uses dedicated GPT partitions carved from the Btrfs pool (not a Linux subvolume); its architecture-matched UEFI-stub kernel is MOK-signed and added to rEFInd. Android can also be added, reinstalled, or wiped from maintenance. This direct EFI-kernel boot path does not provide U-Boot-managed A/B slot switching.
 - Cross-Distro Windows 11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
 
 ## Supported Target Operating Systems (arm64 & amd64)
@@ -44,6 +44,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 | `debian_kde` | Debian KDE | KDE Plasma | `systemd` / `glibc` | `debian_kde/@sddm` |
 | `alpine_xfce` | Alpine Linux | XFCE4 | `OpenRC` / `musl` | *(Root-contained)* |
 | `alpine_sway` | Alpine Linux | Sway (Wayland + `seatd`) | `OpenRC` / `musl` | *(TTY / `seatd`)* |
+| `android_aosp` | Android (AOSP / LineageOS) | Android UI | Android | Dedicated GPT partitions |
 
 ## Disk Partition & Btrfs Subvolume Architecture
 
@@ -115,10 +116,10 @@ sudo ./multi_distro_installer.py
 ```
 
 1. Preflight Check: Validates arm64/amd64 UEFI mode and resolves missing dependencies.
-2. Target Block Device: Enter your drive (e.g., `/dev/nvme0n1`) and type `WIPE <device>` to confirm. Stale mounts under `/mnt/multiboot_target` are unmounted first; partitions mounted elsewhere or in active swap cause the installer to stop safely.
-3. Target OS Selection: Enter comma-separated numbers of the distros to deploy.
-4. Downloads: Reuses cached files and fetches missing files automatically, with no source-selection prompt.
-5. Initial User: Enforces `UID 1000` / `GID 1000` across all distros and sets initial user, root, and MOK enrollment passwords.
+2. Target Block Device: Enter your drive (e.g., `/dev/nvme0n1`). Stale mounts under `/mnt/multiboot_target` are unmounted first; partitions mounted elsewhere or in active swap cause the installer to stop safely.
+3. Target OS Selection: Enter comma-separated numbers of the systems to deploy. When Android is selected, provide its local image directory or archive and userdata size before confirming the disk wipe.
+4. Downloads: Linux distro downloads reuse cached files and fetch missing files automatically.
+5. Initial User: For Linux installations, enforces `UID 1000` / `GID 1000` and sets initial user, root, and MOK enrollment passwords. Android-only installs prompt for the MOK enrollment password; Android's first-run wizard handles its user setup.
 
 ### Zsh, Zinit & Starship
 
@@ -167,9 +168,9 @@ sudo ./multiboot_maint.py
 
 1. Inspect Pool & Snapshots: Lists `shared/` and `<os_id>/` subvolumes, marks the currently booted OS, and shows Snapper snapshot IDs when available (Fedora and Debian).
 2. Atomic Snapper Rollback: Moves `<os_id>/@` aside to `@_pre_rollback_<timestamp>` and snapshots your chosen Fedora or Debian Snapper ID into `<os_id>/@`.
-3. Wipe Single OS: Deletes all snapshots, subvolumes, swapfile, and rEFInd stanza for one OS while keeping `shared/` untouched.
+3. Wipe Single OS: Deletes all snapshots, subvolumes, swapfile, and rEFInd stanza for one Linux OS, or removes Android GPT partitions and reclaims their space; shared data remains untouched.
 4. Repair Alpine Secure Boot & Sync Kernels: Signs Alpine LTS kernels with their enrolled MOK, installs the kernel-update signing hook, and updates `refind.conf`.
-5. Add / Reinstall Single OS: Deploys a new distro folder (or cleanly replaces an existing one) using your existing enrolled MOK keys. The maintenance helper follows the same single-distro selector contract as the installer, so it resolves the chosen distro as the first item from the valid selection list.
+5. Add / Reinstall Single OS: Deploys a new Linux distro folder, or installs/reinstalls Android using the selected image source. Linux installs use your existing enrolled MOK keys.
 6. Enable Alpine Community Repositories: Updates the repository configuration and package indexes for every installed Alpine system.
 7. Install / Enable Snap: Installs `snapd` and enables `snapd.socket` for all installed Fedora and Debian systems.
 8. Install Desktop Store Integrations: Installs the selected GNOME Software or Plasma Discover package and available Snap/Flatpak backends; for Fedora, also installs RPM Fusion AppStream metadata.
@@ -201,8 +202,8 @@ sudo ./win11_vm.py --register-only
 GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests across a 2×2 matrix (Python 3.11 & 3.12 × simulated Android `aarch64` & `x86_64`):
 
 1. Ruff Linter & Formatter: Checks the Android provisioner, shared helpers, maintenance integration, and Android tests.
-2. Mypy Static Typecheck: Checks the Android provisioner, shared helpers, and maintenance integration.
-3. Android Contract Tests: Exercises both architecture configurations, boot-image extraction from directories and tar archives, sparse-image sizing, partition allocation arguments, rEFInd idempotence, and failure handling without touching block devices.
+2. Mypy Static Typecheck: Checks the Android provisioner, shared helpers, installer, and maintenance integration.
+3. Android Contract Tests: Exercises Android target selection, Linux Btrfs-subvolume exclusion, both architecture configurations, boot-image extraction from directories and archives, sparse-image sizing, partition allocation arguments, rEFInd idempotence, and failure handling without touching block devices.
 
 ## Repository Structure
 
