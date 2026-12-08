@@ -44,12 +44,12 @@ def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[s
 def resolve_android_boot_device(disk: Path) -> str:
     """Resolve sysfs controller path for androidboot.boot_devices."""
     disk_name = disk.name
-    sys_dev = Path(f"/sys/class/block/{disk_name}/device").resolve()
-    # Extract PCI/platform bus address (e.g., 0000:01:00.0 -> pci0000:00/0000:01:00.0)
-    parts = [p for p in sys_dev.parts if re.match(r"^[0-9a-f]{4}:[0-9a-f]{2}:", p)]
-    if parts:
-        return "/".join(parts)
-    return sys_dev.name
+    sys_dev = Path(f"/sys/class/block/{disk_name}/device").resolve(strict=True)
+    sys_devices = Path("/sys/devices").resolve()
+    try:
+        return sys_dev.relative_to(sys_devices).as_posix()
+    except ValueError as exc:
+        raise RuntimeError(f"Block device sysfs path is outside {sys_devices}: {sys_dev}") from exc
 
 
 def get_btrfs_part_number(disk: Path) -> int:
@@ -68,6 +68,10 @@ def _parse_partition_table(output: str) -> list[tuple[int, int, int, str]]:
         if len(fields) >= 6 and fields[0].isdigit() and fields[1].isdigit() and fields[2].isdigit():
             partitions.append((int(fields[0]), int(fields[1]), int(fields[2]), " ".join(fields[6:])))
     return partitions
+
+
+def android_partition_labels() -> frozenset[str]:
+    return frozenset({label for label, _ in ANDROID_GPT_SPECS} | {"super", ANDROID_DATA_LABEL})
 
 
 def _partition_device_by_label(disk: Path, label: str) -> Path:
@@ -274,6 +278,7 @@ def stage_signed_android_boot(
             str(kernel_src),
         ]
     )
+    run_cmd(["sbverify", "--cert", str(mok_crt), str(signed_kernel)])
     shutil.copy2(initrd_src, staged_initrd)
 
     boot_dev = resolve_android_boot_device(disk)
@@ -308,15 +313,25 @@ def wipe_android_install(
     require_android_partitions: bool = True,
 ) -> None:
     """Deletes Android GPT partitions, removes /EFI/android, and reclaims Btrfs space."""
-    target_labels = {label for label, _ in ANDROID_GPT_SPECS} | {"super", ANDROID_DATA_LABEL}
+    target_labels = android_partition_labels()
     res = run_cmd(["sgdisk", "-p", str(disk)])
     partitions = _parse_partition_table(res.stdout)
     part_nums_to_delete = [part_num for part_num, _, _, label in partitions if label in target_labels]
     if not part_nums_to_delete and require_android_partitions:
         raise RuntimeError(f"No Android partitions found on {disk}")
+    found_labels = {label for _, _, _, label in partitions} & target_labels
+    if require_android_partitions and found_labels != target_labels:
+        missing_labels = target_labels - found_labels
+        raise RuntimeError(
+            f"Android partition set on {disk} is incomplete; missing: {', '.join(sorted(missing_labels))}"
+        )
+    if len(part_nums_to_delete) != len(found_labels):
+        raise RuntimeError(f"Android partition labels are duplicated on {disk}")
 
     btrfs_num = get_btrfs_part_number(disk)
     pool_end = next(end for number, _, end, _ in partitions if number == btrfs_num)
+    if any(start <= pool_end for _, start, _, label in partitions if label in target_labels):
+        raise RuntimeError("Refusing to delete Android-labeled partitions that are not after MULTIBOOT_POOL")
     if any(start > pool_end and label not in target_labels for _, start, _, label in partitions):
         raise RuntimeError("Refusing to expand MULTIBOOT_POOL over non-Android partitions")
 
@@ -354,50 +369,83 @@ def _align(offset: int, page_size: int) -> int:
     return (offset + page_size - 1) & ~(page_size - 1)
 
 
+def _image_component(data: bytes, offset: int, size: int, name: str) -> bytes:
+    if offset < 0 or size < 0 or offset + size > len(data):
+        raise ValueError(f"Truncated Android boot image while reading {name}")
+    return data[offset : offset + size]
+
+
+def validate_android_efi_kernel(kernel: Path, arch: str) -> None:
+    """Reject kernels that cannot be loaded as Secure Boot PE/COFF images."""
+    machine_by_arch = {"arm64": 0xAA64, "amd64": 0x8664}
+    normalized_arch = get_android_arch_config(arch).arch
+    expected_machine = machine_by_arch[normalized_arch]
+    with kernel.open("rb") as kernel_file:
+        header = kernel_file.read(4096)
+        if len(header) < 64:
+            raise ValueError(f"Android kernel is not an EFI-stub PE/COFF image: {kernel}")
+        pe_offset = struct.unpack_from("<I", header, 0x3C)[0]
+        if normalized_arch == "amd64" and header[:2] != b"MZ":
+            raise ValueError(f"Android kernel is not an EFI-stub PE/COFF image: {kernel}")
+        if normalized_arch == "arm64" and header[0x38:0x3C] != b"ARM\x64":
+            raise ValueError(f"Android kernel has no arm64 EFI image signature: {kernel}")
+        if pe_offset + 6 > len(header) or header[pe_offset : pe_offset + 4] != b"PE\0\0":
+            raise ValueError(f"Android kernel has no valid PE signature: {kernel}")
+        machine = struct.unpack_from("<H", header, pe_offset + 4)[0]
+    if machine != expected_machine:
+        raise ValueError(
+            f"Android kernel architecture mismatch for {arch}: "
+            f"expected PE machine 0x{expected_machine:04x}, got 0x{machine:04x}"
+        )
+
+
 def unpack_android_boot_img(boot_img: Path, out_dir: Path) -> tuple[Path, Path, Path | None]:
     """Unpacks Android boot.img (v0-v4) into kernel, initrd.img, and optional dtb."""
     out_dir.mkdir(parents=True, exist_ok=True)
     data = boot_img.read_bytes()
 
-    if data[:8] != b"ANDROID!":
+    if len(data) < 44 or data[:8] != b"ANDROID!":
         raise ValueError(f"Invalid Android boot image magic in {boot_img}")
 
-    # Header version sits at offset 40 (uint32) across v0-v4
     header_version = struct.unpack_from("<I", data, 40)[0]
+    if header_version not in range(5):
+        raise ValueError(f"Unsupported Android boot image header version {header_version}")
 
     if header_version in (3, 4):
-        # Boot header v3/v4: fixed 4096-byte page size; kernel + ramdisk only
         kernel_size, ramdisk_size = struct.unpack_from("<II", data, 8)
         page_size = 4096
         k_off = page_size
         r_off = _align(k_off + kernel_size, page_size)
-
-        kernel_path = out_dir / "kernel"
-        initrd_path = out_dir / "initrd.img"
-        kernel_path.write_bytes(data[k_off : k_off + kernel_size])
-        initrd_path.write_bytes(data[r_off : r_off + ramdisk_size])
-        return kernel_path, initrd_path, None
-
-    # Boot header v0/v1/v2
-    kernel_size, _, ramdisk_size, _, second_size, _, _, page_size = struct.unpack_from("<IIIIIIII", data, 8)
-    k_off = page_size
-    r_off = _align(k_off + kernel_size, page_size)
-    s_off = _align(r_off + ramdisk_size, page_size)
+        dtb_data = b""
+    else:
+        if len(data) < 1632:
+            raise ValueError(f"Truncated Android boot image header: {boot_img}")
+        kernel_size, _, ramdisk_size, _, second_size, _, _, page_size = struct.unpack_from("<IIIIIIII", data, 8)
+        _align(0, page_size)
+        k_off = page_size
+        r_off = _align(k_off + kernel_size, page_size)
+        s_off = _align(r_off + ramdisk_size, page_size)
+        dtb_data = b""
+        if header_version == 2:
+            if len(data) < 1652:
+                raise ValueError(f"Truncated Android boot image v2 header: {boot_img}")
+            dtbo_size = struct.unpack_from("<I", data, 1632)[0]
+            dtbo_offset = struct.unpack_from("<Q", data, 1636)[0]
+            dtb_size = struct.unpack_from("<I", data, 1648)[0]
+            if dtb_size:
+                dtbo_end = dtbo_offset + dtbo_size if dtbo_size else s_off + second_size
+                dtb_offset = _align(dtbo_end, page_size)
+                dtb_data = _image_component(data, dtb_offset, dtb_size, "DTB")
 
     kernel_path = out_dir / "kernel"
     initrd_path = out_dir / "initrd.img"
-    kernel_path.write_bytes(data[k_off : k_off + kernel_size])
-    initrd_path.write_bytes(data[r_off : r_off + ramdisk_size])
+    kernel_path.write_bytes(_image_component(data, k_off, kernel_size, "kernel"))
+    initrd_path.write_bytes(_image_component(data, r_off, ramdisk_size, "ramdisk"))
 
     dtb_path: Path | None = None
-    if header_version >= 2:
-        # v2 adds recovery_dtbo_size (uint32 at 1632) and dtb_size (uint32 at 1644)
-        dtbo_size = struct.unpack_from("<I", data, 1632)[0]
-        dtb_size = struct.unpack_from("<I", data, 1644)[0]
-        if dtb_size > 0:
-            d_off = _align(_align(s_off + second_size, page_size) + dtbo_size, page_size)
-            dtb_path = out_dir / "android.dtb"
-            dtb_path.write_bytes(data[d_off : d_off + dtb_size])
+    if dtb_data:
+        dtb_path = out_dir / "android.dtb"
+        dtb_path.write_bytes(dtb_data)
 
     return kernel_path, initrd_path, dtb_path
 

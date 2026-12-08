@@ -13,15 +13,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import multi_distro_installer as installer
 from android_provisioner import (
     allocate_android_gpt_partitions,
+    android_partition_labels,
     extract_aosp_release_archive,
     format_and_flash_android_partitions,
     shrink_btrfs_pool_for_android,
     stage_signed_android_boot,
     super_image_expanded_size,
+    validate_android_efi_kernel,
     wipe_android_install,
 )
 from multiboot_common import (
-    ANDROID_DATA_LABEL,
     ANDROID_GPT_SPECS,
     ANDROID_MIN_DATA_MIB,
     CACHE_DIR,
@@ -258,7 +259,18 @@ def _android_partitions_exist(disk: Path) -> bool:
         text=True,
     )
     labels = {line.strip() for line in output.splitlines()}
-    return bool(labels & ({"super", ANDROID_DATA_LABEL} | {label for label, _ in ANDROID_GPT_SPECS}))
+    return bool(labels & android_partition_labels())
+
+
+def _validate_android_partition_set(disk: Path) -> None:
+    output = subprocess.check_output(
+        ["lsblk", "--noheadings", "--output", "PARTLABEL", str(disk)],
+        text=True,
+    )
+    labels = {line.strip() for line in output.splitlines()} & android_partition_labels()
+    if labels and labels != android_partition_labels():
+        missing = android_partition_labels() - labels
+        raise RuntimeError(f"Incomplete Android partition set on {disk}; missing: {', '.join(sorted(missing))}")
 
 
 def _require_android_tools(requires_payload: bool, is_sparse_super: bool) -> bool:
@@ -274,6 +286,7 @@ def _require_android_tools(requires_payload: bool, is_sparse_super: bool) -> boo
         "openssl",
         "partprobe",
         "sgdisk",
+        "sbverify",
         "sbsign",
         "udevadm",
         "umount",
@@ -356,18 +369,15 @@ def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
             persistent_cache_dir=POOL_MNT / "shared" / "@libvirt" / ".multiboot_installer_cache",
         )
     artifacts = extract_aosp_release_archive(archive_path, staging_dir, payload_dumper_bin=payload_dumper)
+    validate_android_efi_kernel(artifacts.kernel, arch)
     with artifacts.super_img.open("rb") as super_file:
         is_sparse_super = super_file.read(4) == b"\x3a\xff\x26\xed"
     if not _require_android_tools(has_payload, is_sparse_super):
         return
     super_mib = android_super_partition_mib(super_image_expanded_size(artifacts.super_img))
-    total_android_mib = (
-        sum(size for _, size in ANDROID_GPT_SPECS)
-        + super_mib
-        + userdata_mib
-        + 64
-    )
+    total_android_mib = sum(size for _, size in ANDROID_GPT_SPECS) + super_mib + userdata_mib + 64
 
+    _validate_android_partition_set(disk)
     if _android_partitions_exist(disk):
         confirmation = input("Android partitions already exist. Type 'REINSTALL ANDROID' to replace them: ").strip()
         if confirmation != "REINSTALL ANDROID":
@@ -431,6 +441,7 @@ def wipe_android(p_efi: str, p_btrfs: str) -> None:
         print("Error: Missing EFI or MULTIBOOT_POOL partition.")
         return
     disk = _android_disk_from_pool_partition(p_btrfs)
+    _validate_android_partition_set(disk)
     if not _android_partitions_exist(disk):
         print("No Android partitions found.")
         return
@@ -456,12 +467,9 @@ def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
         return
 
     uuid_btrfs = subprocess.check_output(["blkid", "-s", "UUID", "-o", "value", p_btrfs], text=True).strip()
-    partuuid_btrfs = subprocess.check_output(
-        ["blkid", "-s", "PARTUUID", "-o", "value", p_btrfs], text=True
-    ).strip()
+    partuuid_btrfs = subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_btrfs], text=True).strip()
     partuuid_efi = (
-        subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_efi], text=True).strip()
-        if p_efi else ""
+        subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_efi], text=True).strip() if p_efi else ""
     )
 
     EFI_MNT.mkdir(parents=True, exist_ok=True)
@@ -502,29 +510,33 @@ def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
                     break
             if paired:
                 kernel, initrd = paired
-                stanzas.extend([
-                    f'menuentry "{pretty_name} (Secure Boot)" {{',
-                    f"    volume {partuuid_efi}",
-                    f"    loader /EFI/refind/fedora/{kernel.name}",
-                    f"    initrd /EFI/refind/fedora/{initrd.name}",
-                    f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rw quiet rhgb"',
-                    "}",
-                    "",
-                ])
+                stanzas.extend(
+                    [
+                        f'menuentry "{pretty_name} (Secure Boot)" {{',
+                        f"    volume {partuuid_efi}",
+                        f"    loader /EFI/refind/fedora/{kernel.name}",
+                        f"    initrd /EFI/refind/fedora/{initrd.name}",
+                        f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rw quiet rhgb"',
+                        "}",
+                        "",
+                    ]
+                )
         elif os_id.startswith("debian"):
             boot_dir = root_dir / "boot"
             kernels = sorted(boot_dir.glob("vmlinuz-*"))
             initrds = sorted(boot_dir.glob("initrd.img-*"))
             if kernels and initrds:
-                stanzas.extend([
-                    f'menuentry "{pretty_name} (Secure Boot)" {{',
-                    f"    volume {partuuid_btrfs}",
-                    f"    loader /{os_id}/@/boot/{kernels[-1].name}",
-                    f"    initrd /{os_id}/@/boot/{initrds[-1].name}",
-                    f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rootfstype=btrfs rw quiet"',
-                    "}",
-                    "",
-                ])
+                stanzas.extend(
+                    [
+                        f'menuentry "{pretty_name} (Secure Boot)" {{',
+                        f"    volume {partuuid_btrfs}",
+                        f"    loader /{os_id}/@/boot/{kernels[-1].name}",
+                        f"    initrd /{os_id}/@/boot/{initrds[-1].name}",
+                        f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rootfstype=btrfs rw quiet"',
+                        "}",
+                        "",
+                    ]
+                )
         elif os_id.startswith("alpine"):
             boot_dir = root_dir / "boot"
             kernels = sorted(boot_dir.glob("vmlinuz-lts*"))
@@ -532,15 +544,17 @@ def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
             if kernels and initrds:
                 ensure_alpine_kernel_signed(root_dir, kernels[-1])
                 ensure_alpine_kernel_update_hook(root_dir)
-                stanzas.extend([
-                    f'menuentry "{pretty_name} (Secure Boot)" {{',
-                    f"    volume {partuuid_btrfs}",
-                    f"    loader /{os_id}/@/boot/{kernels[-1].name}",
-                    f"    initrd /{os_id}/@/boot/{initrds[-1].name}",
-                    f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ modules=sd-mod,usb-storage,btrfs rootfstype=btrfs console=tty1 console=ttyS0,115200n8 rw"',
-                    "}",
-                    "",
-                ])
+                stanzas.extend(
+                    [
+                        f'menuentry "{pretty_name} (Secure Boot)" {{',
+                        f"    volume {partuuid_btrfs}",
+                        f"    loader /{os_id}/@/boot/{kernels[-1].name}",
+                        f"    initrd /{os_id}/@/boot/{initrds[-1].name}",
+                        f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ modules=sd-mod,usb-storage,btrfs rootfstype=btrfs console=tty1 console=ttyS0,115200n8 rw"',
+                        "}",
+                        "",
+                    ]
+                )
 
     refind_conf = EFI_MNT / "EFI" / "refind" / "refind.conf"
     refind_conf.parent.mkdir(parents=True, exist_ok=True)
@@ -599,11 +613,7 @@ def ensure_alpine_kernel_update_hook(root_dir: Path):
 
 
 def enable_alpine_community_repositories():
-    alpine_roots = [
-        POOL_MNT / os_id / "@"
-        for os_id in list_installed_os_folders()
-        if os_id.startswith("alpine")
-    ]
+    alpine_roots = [POOL_MNT / os_id / "@" for os_id in list_installed_os_folders() if os_id.startswith("alpine")]
     if not alpine_roots:
         print("No installed Alpine systems found.")
         return
@@ -637,7 +647,11 @@ def install_snapd_for_fedora_debian():
                 installer.chroot_run(
                     root_dir,
                     [
-                        "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
+                        "env",
+                        "DEBIAN_FRONTEND=noninteractive",
+                        "apt-get",
+                        "install",
+                        "-y",
                         installer.SNAPD_PACKAGE,
                     ],
                 )
@@ -665,8 +679,12 @@ def install_desktop_store_integrations():
                 installer.chroot_run(
                     root_dir,
                     [
-                        "dnf", "-y", "install", installer.FLATPAK_PACKAGE,
-                        installer.SNAPD_PACKAGE, *packages,
+                        "dnf",
+                        "-y",
+                        "install",
+                        installer.FLATPAK_PACKAGE,
+                        installer.SNAPD_PACKAGE,
+                        *packages,
                         *installer.RPMFUSION_APPSTREAM_PACKAGES,
                     ],
                 )
@@ -675,8 +693,14 @@ def install_desktop_store_integrations():
                 installer.chroot_run(
                     root_dir,
                     [
-                        "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
-                        installer.FLATPAK_PACKAGE, installer.SNAPD_PACKAGE, *packages,
+                        "env",
+                        "DEBIAN_FRONTEND=noninteractive",
+                        "apt-get",
+                        "install",
+                        "-y",
+                        installer.FLATPAK_PACKAGE,
+                        installer.SNAPD_PACKAGE,
+                        *packages,
                     ],
                 )
         installer.configure_snapd(root_dir)
