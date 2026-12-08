@@ -79,11 +79,13 @@ _INSTALLER_ARCH_KEYS = (
 _VM_ARCH_KEYS = ("family", "libvirt_arch", "machine", "win_arch", "driver_arch", "tpm_model")
 ANDROID_OS_ID: Final[str] = "android_aosp"
 
+super_mib = max(8192, ((artifacts.super_img.stat().st_size // (1024 * 1024)) + 64) & ~63)
+
 # Fixed PARTLABEL names for single-install AOSP compatibility
 ANDROID_GPT_SPECS: Final[list[tuple[str, int]]] = [
     ("misc", 4),          # 4 MiB zeroed BCB
     ("metadata", 32),     # 32 MiB ext4 for fs_mgr / dynamic partition state
-    ("super", 8192),      # 8 GiB raw slice for simg2img super.img
+    ("super", super_mib), # Variable size based on actual super.img size
 ]
 ANDROID_DATA_LABEL: Final[str] = "userdata"
 ANDROID_MIN_DATA_MIB: Final[int] = 16384  # 16 GiB minimum /data
@@ -155,42 +157,129 @@ def get_android_arch_config(arch: str) -> AndroidArchConfig:
         extra_cmdline="androidboot.selinux=permissive",
     )
 
-def extract_aosp_release_archive(archive_path: Path, staging_dir: Path) -> ExtractedAndroidArtifacts:
-    """Extracts boot.img, optional vendor_boot.img, and super.img from an AOSP/LineageOS zip."""
+def extract_and_build_super_from_payload(
+    payload_bin: Path,
+    staging_dir: Path,
+    payload_dumper_bin: Path,
+) -> tuple[Path, Path | None, Path]:
+    """Extracts OTA payload.bin and builds a dynamic super.img via lpmake."""
+    ota_out = staging_dir / "ota_extracted"
+    ota_out.mkdir(parents=True, exist_ok=True)
+
+    # 1. Extract all partitions from payload.bin
+    run_cmd([
+        str(payload_dumper_bin),
+        "-o",
+        str(ota_out),
+        str(payload_bin),
+    ])
+
+    boot_img = ota_out / "boot.img"
+    if not boot_img.exists():
+        raise FileNotFoundError("boot.img missing after payload.bin extraction")
+
+    vendor_boot_img = ota_out / "vendor_boot.img"
+    resolved_vendor_boot = vendor_boot_img if vendor_boot_img.exists() else None
+
+    # 2. Collect present dynamic logical partitions and calculate total size
+    found_parts: list[tuple[str, Path, int]] = []
+    total_logical_bytes = 0
+    for part_name in DYNAMIC_PARTITIONS:
+        part_img = ota_out / f"{part_name}.img"
+        if part_img.exists() and part_img.stat().st_size > 0:
+            size = part_img.stat().st_size
+            found_parts.append((part_name, part_img, size))
+            total_logical_bytes += size
+
+    if not found_parts:
+        raise FileNotFoundError("No dynamic logical partitions (system/vendor) found in payload.bin")
+
+    # 3. Assemble raw super.img (add 64 MiB metadata/alignment headroom, rounded to 4 MiB)
+    super_img = staging_dir / "super.img"
+    raw_super_size = ((total_logical_bytes + (64 * 1024 * 1024)) + 0x3FFFFF) & ~0x3FFFFF
+
+    lpmake_cmd: list[str] = [
+        "lpmake",
+        "--metadata-size",
+        "65536",
+        "--super-name",
+        "super",
+        "--metadata-slots",
+        "2",
+        "--device",
+        f"super:{raw_super_size}",
+        "--group",
+        f"main:{total_logical_bytes}",
+    ]
+
+    for part_name, part_img, size in found_parts:
+        lpmake_cmd.extend([
+            "--partition",
+            f"{part_name}:readonly:{size}:main",
+            "--image",
+            f"{part_name}={part_img}",
+        ])
+
+    lpmake_cmd.extend(["--output", str(super_img)])
+    run_cmd(lpmake_cmd)
+
+    # Clean up intermediate extracted images to save /var/tmp space
+    for _, part_img, _ in found_parts:
+        part_img.unlink(missing_ok=True)
+
+    return boot_img, resolved_vendor_boot, super_img
+
+def extract_aosp_release_archive(
+    archive_path: Path,
+    staging_dir: Path,
+    payload_dumper_bin: Path | None = None,
+) -> ExtractedAndroidArtifacts:
+    """Extracts kernel, initrd, dtb, and super.img from either fastboot or OTA zip."""
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(archive_path, "r") as zf:
         members = {Path(name).name: name for name in zf.namelist() if not name.endswith("/")}
 
-        if "boot.img" not in members:
-            raise FileNotFoundError(f"boot.img not found inside {archive_path}")
+        if "payload.bin" in members:
+            if payload_dumper_bin is None or not payload_dumper_bin.exists():
+                raise RuntimeError(
+                    "Archive contains payload.bin, but payload-dumper-go binary was not provided"
+                )
+            payload_path = Path(zf.extract(members["payload.bin"], staging_dir))
+            boot_img, vendor_boot_img, super_img = extract_and_build_super_from_payload(
+                payload_path, staging_dir, payload_dumper_bin
+            )
+            payload_path.unlink(missing_ok=True)
+        else:
+            # Fastboot image archive path (boot.img + super.img[.xz/.gz])
+            if "boot.img" not in members:
+                raise FileNotFoundError(f"Neither payload.bin nor boot.img found in {archive_path}")
 
-        boot_img = Path(zf.extract(members["boot.img"], staging_dir))
+            boot_img = Path(zf.extract(members["boot.img"], staging_dir))
+            vendor_boot_img = (
+                Path(zf.extract(members["vendor_boot.img"], staging_dir))
+                if "vendor_boot.img" in members
+                else None
+            )
 
-        vendor_boot_img: Path | None = None
-        if "vendor_boot.img" in members:
-            vendor_boot_img = Path(zf.extract(members["vendor_boot.img"], staging_dir))
+            super_key = next(
+                (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
+                None,
+            )
+            if not super_key:
+                raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
 
-        # Locate super.img (or compressed super.img.xz / super.img.gz)
-        super_key = next(
-            (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
-            None,
-        )
-        if not super_key:
-            raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
+            extracted_super = Path(zf.extract(members[super_key], staging_dir))
+            super_img = staging_dir / "super.img"
 
-        extracted_super = Path(zf.extract(members[super_key], staging_dir))
-
-    # Decompress super.img if needed
-    super_img = staging_dir / "super.img"
-    if extracted_super.suffix == ".xz":
-        with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
-            shutil.copyfileobj(src, dst)
-        extracted_super.unlink()
-    elif extracted_super.suffix == ".gz":
-        with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
-            shutil.copyfileobj(src, dst)
-        extracted_super.unlink()
+            if extracted_super.suffix == ".xz":
+                with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_super.unlink()
+            elif extracted_super.suffix == ".gz":
+                with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_super.unlink()
 
     # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)
     kernel, initrd, dtb = unpack_android_boot_img(boot_img, staging_dir)
