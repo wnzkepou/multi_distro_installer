@@ -1,7 +1,12 @@
 import platform
 import subprocess
 from collections.abc import Sequence
-from os import PathLike
+import hashlib
+import os
+import shutil
+import stat
+import tarfile
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -97,7 +102,32 @@ ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
     "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
 }
 
-PAYLOAD_DUMPER_VERSION: Final[str] = "1.3.0"
+PAYLOAD_DUMPER_VERSION: Final[str] = "2.1.0"
+
+@dataclass(frozen=True)
+class ReleaseArtifact:
+    url: str
+    sha256: str
+    archive_name: str
+
+PAYLOAD_DUMPER_ARTIFACTS: Final[dict[str, ReleaseArtifact]] = {
+    "amd64": ReleaseArtifact(
+        url=(
+            f"https://github.com/ssut/payload-dumper-go/releases/download/"
+            f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_amd64.tar.gz"
+        ),
+        sha256="bbbb53a71955c69272afdef7bc7e83a1bb1770f453d0c21dcaf61a3ba0463c11",
+        archive_name=f"payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_amd64.tar.gz",
+    ),
+    "arm64": ReleaseArtifact(
+        url=(
+            f"https://github.com/ssut/payload-dumper-go/releases/download/"
+            f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz"
+        ),
+        sha256="5743a39b48d0c4dab948ad6e5d9ff275e649528e5dfd2b7db4b6893093b70f6c",
+        archive_name=f"payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz",
+    ),
+}
 
 PAYLOAD_DUMPER_URLS: Final[dict[str, str]] = {
     "amd64": (
@@ -116,6 +146,9 @@ ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
     "lpmake": ("android-tools", "lpmake"),
     "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
 }
+
+CACHE_DIR: Final[Path] = Path("/var/tmp/multiboot_installer_cache")
+
 
 @dataclass(frozen=True)
 class AndroidArchConfig:
@@ -294,6 +327,94 @@ def extract_aosp_release_archive(
         super_img=super_img,
         dtb=dtb,
     )
+
+def _normalize_arch(arch: str) -> str:
+    if arch in ("aarch64", "arm64"):
+        return "arm64"
+    if arch in ("x86_64", "amd64"):
+        return "amd64"
+    raise ValueError(f"Unsupported architecture for payload-dumper-go: {arch}")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_payload_dumper_go(
+    arch: str,
+    cache_dir: Path = CACHE_DIR,
+    persistent_cache_dir: Path | None = None,
+) -> Path:
+    """
+    Ensures payload-dumper-go is downloaded, SHA-256 verified, and executable.
+    Reuses cached binary/tarball from /var/tmp or shared/@libvirt cache if present.
+    """
+    norm_arch = _normalize_arch(arch)
+    artifact = PAYLOAD_DUMPER_ARTIFACTS[norm_arch]
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir = cache_dir / f"payload-dumper-go-{PAYLOAD_DUMPER_VERSION}-{norm_arch}"
+    bin_path = bin_dir / "payload-dumper-go"
+
+    # 1. Fast path: already extracted and executable
+    if bin_path.is_file() and os.access(bin_path, os.X_OK):
+        return bin_path
+
+    # 2. Check persistent target cache (shared/@libvirt/.multiboot_installer_cache) first
+    tarball_path = cache_dir / artifact.archive_name
+    if persistent_cache_dir is not None:
+        persisted_tar = persistent_cache_dir / artifact.archive_name
+        if persisted_tar.is_file() and _sha256_file(persisted_tar) == artifact.sha256:
+            shutil.copy2(persisted_tar, tarball_path)
+
+    # 3. Download if missing or corrupted
+    if not tarball_path.is_file() or _sha256_file(tarball_path) != artifact.sha256:
+        tmp_download = tarball_path.with_suffix(".tmp")
+        req = urllib.request.Request(
+            artifact.url,
+            headers={"User-Agent": "multi_distro_installer/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp, tmp_download.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+
+        actual_hash = _sha256_file(tmp_download)
+        if actual_hash != artifact.sha256:
+            tmp_download.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"SHA-256 mismatch for {artifact.archive_name}: "
+                f"expected {artifact.sha256}, got {actual_hash}"
+            )
+        tmp_download.replace(tarball_path)
+
+    # Mirror verified tarball to persistent cache if available
+    if persistent_cache_dir is not None and persistent_cache_dir.is_dir():
+        persisted_tar = persistent_cache_dir / artifact.archive_name
+        if not persisted_tar.is_file():
+            shutil.copy2(tarball_path, persisted_tar)
+
+    # 4. Safely extract only the payload-dumper-go binary
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tarball_path, "r:gz") as tf:
+        target_member = next(
+            (m for m in tf.getmembers() if m.isfile() and Path(m.name).name == "payload-dumper-go"),
+            None,
+        )
+        if target_member is None:
+            raise FileNotFoundError(f"payload-dumper-go binary not found inside {tarball_path}")
+
+        extracted_stream = tf.extractfile(target_member)
+        if extracted_stream is None:
+            raise RuntimeError(f"Failed to read {target_member.name} from {tarball_path}")
+
+        with extracted_stream, bin_path.open("wb") as out_bin:
+            shutil.copyfileobj(extracted_stream, out_bin)
+
+    bin_path.chmod(bin_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return bin_path
 
 def run_command(
     cmd: Sequence[str | PathLike[str]],
