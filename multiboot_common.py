@@ -1,12 +1,13 @@
-import platform
-import subprocess
-from collections.abc import Sequence
 import hashlib
 import os
+import platform
+import re
 import shutil
 import stat
+import subprocess
 import tarfile
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -84,31 +85,23 @@ _INSTALLER_ARCH_KEYS = (
 _VM_ARCH_KEYS = ("family", "libvirt_arch", "machine", "win_arch", "driver_arch", "tpm_model")
 ANDROID_OS_ID: Final[str] = "android_aosp"
 
-super_mib = max(8192, ((artifacts.super_img.stat().st_size // (1024 * 1024)) + 64) & ~63)
-
-# Fixed PARTLABEL names for single-install AOSP compatibility
-ANDROID_GPT_SPECS: Final[list[tuple[str, int]]] = [
-    ("misc", 4),          # 4 MiB zeroed BCB
-    ("metadata", 32),     # 32 MiB ext4 for fs_mgr / dynamic partition state
-    ("super", super_mib), # Variable size based on actual super.img size
-]
+ANDROID_GPT_SPECS: Final[tuple[tuple[str, int], ...]] = (
+    ("misc", 4),
+    ("metadata", 32),
+)
 ANDROID_DATA_LABEL: Final[str] = "userdata"
 ANDROID_MIN_DATA_MIB: Final[int] = 16384  # 16 GiB minimum /data
-
-# Additional host tools to verify in preflight_check()
-ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
-    # binary: (fedora_pkg, debian_pkg)
-    "simg2img": ("android-tools", "android-sdk-libsparse-utils"),
-    "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
-}
+ANDROID_SUPER_MIN_MIB: Final[int] = 8192
 
 PAYLOAD_DUMPER_VERSION: Final[str] = "2.1.0"
+
 
 @dataclass(frozen=True)
 class ReleaseArtifact:
     url: str
     sha256: str
     archive_name: str
+
 
 PAYLOAD_DUMPER_ARTIFACTS: Final[dict[str, ReleaseArtifact]] = {
     "amd64": ReleaseArtifact(
@@ -127,24 +120,6 @@ PAYLOAD_DUMPER_ARTIFACTS: Final[dict[str, ReleaseArtifact]] = {
         sha256="5743a39b48d0c4dab948ad6e5d9ff275e649528e5dfd2b7db4b6893093b70f6c",
         archive_name=f"payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz",
     ),
-}
-
-PAYLOAD_DUMPER_URLS: Final[dict[str, str]] = {
-    "amd64": (
-        f"https://github.com"
-        f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_amd64.tar.gz"
-    ),
-    "arm64": (
-        f"https://github.com"
-        f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz"
-    ),
-}
-
-# Extend ANDROID_HOST_TOOLS with lpmake for assembling dynamic super.img from OTA partitions
-ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
-    "simg2img": ("android-tools", "android-sdk-libsparse-utils"),
-    "lpmake": ("android-tools", "lpmake"),
-    "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
 }
 
 CACHE_DIR: Final[Path] = Path("/var/tmp/multiboot_installer_cache")
@@ -175,8 +150,12 @@ def get_vm_arch_spec() -> dict[str, str]:
     spec = _get_architecture_spec()
     return {key: spec[key] for key in _VM_ARCH_KEYS}
 
+
 def get_android_arch_config(arch: str) -> AndroidArchConfig:
-    if arch in ("aarch64", "arm64"):
+    family = _ARCHITECTURE_ALIASES.get(arch.lower())
+    if family is None:
+        raise ValueError(f"Unsupported Android architecture: {arch}")
+    if family == "arm64":
         return AndroidArchConfig(
             arch="arm64",
             kernel_name="Image",
@@ -190,148 +169,38 @@ def get_android_arch_config(arch: str) -> AndroidArchConfig:
         extra_cmdline="androidboot.selinux=permissive",
     )
 
-def extract_and_build_super_from_payload(
-    payload_bin: Path,
-    staging_dir: Path,
-    payload_dumper_bin: Path,
-) -> tuple[Path, Path | None, Path]:
-    """Extracts OTA payload.bin and builds a dynamic super.img via lpmake."""
-    ota_out = staging_dir / "ota_extracted"
-    ota_out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Extract all partitions from payload.bin
-    run_cmd([
-        str(payload_dumper_bin),
-        "-o",
-        str(ota_out),
-        str(payload_bin),
-    ])
+def android_super_partition_mib(image_size: int) -> int:
+    if image_size <= 0:
+        raise ValueError("Android super image must not be empty")
+    mib = (image_size + 1024 * 1024 - 1) // (1024 * 1024)
+    return max(ANDROID_SUPER_MIN_MIB, ((mib + 63) // 64) * 64)
 
-    boot_img = ota_out / "boot.img"
-    if not boot_img.exists():
-        raise FileNotFoundError("boot.img missing after payload.bin extraction")
 
-    vendor_boot_img = ota_out / "vendor_boot.img"
-    resolved_vendor_boot = vendor_boot_img if vendor_boot_img.exists() else None
+def remove_android_refind_stanza(refind_conf: Path) -> None:
+    if not refind_conf.is_file():
+        return
+    content = refind_conf.read_text()
+    stanza_pattern = r'(?ms)^menuentry "Android \(LineageOS / AOSP\)" \{\n.*?^\}\s*'
+    refind_conf.write_text(re.sub(stanza_pattern, "", content))
 
-    # 2. Collect present dynamic logical partitions and calculate total size
-    found_parts: list[tuple[str, Path, int]] = []
-    total_logical_bytes = 0
-    for part_name in DYNAMIC_PARTITIONS:
-        part_img = ota_out / f"{part_name}.img"
-        if part_img.exists() and part_img.stat().st_size > 0:
-            size = part_img.stat().st_size
-            found_parts.append((part_name, part_img, size))
-            total_logical_bytes += size
 
-    if not found_parts:
-        raise FileNotFoundError("No dynamic logical partitions (system/vendor) found in payload.bin")
+def upsert_android_refind_stanza(refind_conf: Path, stanza: str) -> None:
+    if refind_conf.is_file():
+        content = refind_conf.read_text()
+        stanza_pattern = r'(?ms)^menuentry "Android \(LineageOS / AOSP\)" \{\n.*?^\}\s*'
+        content = re.sub(stanza_pattern, "", content).rstrip()
+    else:
+        refind_conf.parent.mkdir(parents=True, exist_ok=True)
+        content = ""
+    refind_conf.write_text(f"{content}\n\n{stanza}" if content else stanza)
 
-    # 3. Assemble raw super.img (add 64 MiB metadata/alignment headroom, rounded to 4 MiB)
-    super_img = staging_dir / "super.img"
-    raw_super_size = ((total_logical_bytes + (64 * 1024 * 1024)) + 0x3FFFFF) & ~0x3FFFFF
-
-    lpmake_cmd: list[str] = [
-        "lpmake",
-        "--metadata-size",
-        "65536",
-        "--super-name",
-        "super",
-        "--metadata-slots",
-        "2",
-        "--device",
-        f"super:{raw_super_size}",
-        "--group",
-        f"main:{total_logical_bytes}",
-    ]
-
-    for part_name, part_img, size in found_parts:
-        lpmake_cmd.extend([
-            "--partition",
-            f"{part_name}:readonly:{size}:main",
-            "--image",
-            f"{part_name}={part_img}",
-        ])
-
-    lpmake_cmd.extend(["--output", str(super_img)])
-    run_cmd(lpmake_cmd)
-
-    # Clean up intermediate extracted images to save /var/tmp space
-    for _, part_img, _ in found_parts:
-        part_img.unlink(missing_ok=True)
-
-    return boot_img, resolved_vendor_boot, super_img
-
-def extract_aosp_release_archive(
-    archive_path: Path,
-    staging_dir: Path,
-    payload_dumper_bin: Path | None = None,
-) -> ExtractedAndroidArtifacts:
-    """Extracts kernel, initrd, dtb, and super.img from either fastboot or OTA zip."""
-    staging_dir.mkdir(parents=True, exist_ok=True)
-
-    with zipfile.ZipFile(archive_path, "r") as zf:
-        members = {Path(name).name: name for name in zf.namelist() if not name.endswith("/")}
-
-        if "payload.bin" in members:
-            if payload_dumper_bin is None or not payload_dumper_bin.exists():
-                raise RuntimeError(
-                    "Archive contains payload.bin, but payload-dumper-go binary was not provided"
-                )
-            payload_path = Path(zf.extract(members["payload.bin"], staging_dir))
-            boot_img, vendor_boot_img, super_img = extract_and_build_super_from_payload(
-                payload_path, staging_dir, payload_dumper_bin
-            )
-            payload_path.unlink(missing_ok=True)
-        else:
-            # Fastboot image archive path (boot.img + super.img[.xz/.gz])
-            if "boot.img" not in members:
-                raise FileNotFoundError(f"Neither payload.bin nor boot.img found in {archive_path}")
-
-            boot_img = Path(zf.extract(members["boot.img"], staging_dir))
-            vendor_boot_img = (
-                Path(zf.extract(members["vendor_boot.img"], staging_dir))
-                if "vendor_boot.img" in members
-                else None
-            )
-
-            super_key = next(
-                (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
-                None,
-            )
-            if not super_key:
-                raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
-
-            extracted_super = Path(zf.extract(members[super_key], staging_dir))
-            super_img = staging_dir / "super.img"
-
-            if extracted_super.suffix == ".xz":
-                with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                extracted_super.unlink()
-            elif extracted_super.suffix == ".gz":
-                with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                extracted_super.unlink()
-
-    # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)
-    kernel, initrd, dtb = unpack_android_boot_img(boot_img, staging_dir)
-    if vendor_boot_img is not None:
-        initrd, vendor_dtb = merge_vendor_boot_ramdisk(vendor_boot_img, initrd, staging_dir)
-        if vendor_dtb is not None:
-            dtb = vendor_dtb
-
-    return ExtractedAndroidArtifacts(
-        kernel=kernel,
-        initrd=initrd,
-        super_img=super_img,
-        dtb=dtb,
-    )
 
 def _normalize_arch(arch: str) -> str:
-    if arch in ("aarch64", "arm64"):
+    family = _ARCHITECTURE_ALIASES.get(arch.lower())
+    if family == "arm64":
         return "arm64"
-    if arch in ("x86_64", "amd64"):
+    if family == "amd64":
         return "amd64"
     raise ValueError(f"Unsupported architecture for payload-dumper-go: {arch}")
 
@@ -385,8 +254,7 @@ def ensure_payload_dumper_go(
         if actual_hash != artifact.sha256:
             tmp_download.unlink(missing_ok=True)
             raise RuntimeError(
-                f"SHA-256 mismatch for {artifact.archive_name}: "
-                f"expected {artifact.sha256}, got {actual_hash}"
+                f"SHA-256 mismatch for {artifact.archive_name}: expected {artifact.sha256}, got {actual_hash}"
             )
         tmp_download.replace(tarball_path)
 
@@ -416,8 +284,9 @@ def ensure_payload_dumper_go(
     bin_path.chmod(bin_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return bin_path
 
+
 def run_command(
-    cmd: Sequence[str | PathLike[str]],
+    cmd: Sequence[str | os.PathLike[str]],
     check: bool = True,
     input_text: str | None = None,
     capture_output: bool = False,

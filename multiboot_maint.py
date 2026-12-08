@@ -1,15 +1,38 @@
 #!/usr/bin/env python3
+import getpass
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import multi_distro_installer as installer
-from multiboot_common import run_command as run
+from android_provisioner import (
+    allocate_android_gpt_partitions,
+    extract_aosp_release_archive,
+    format_and_flash_android_partitions,
+    shrink_btrfs_pool_for_android,
+    stage_signed_android_boot,
+    super_image_expanded_size,
+    wipe_android_install,
+)
+from multiboot_common import (
+    ANDROID_DATA_LABEL,
+    ANDROID_GPT_SPECS,
+    ANDROID_MIN_DATA_MIB,
+    CACHE_DIR,
+    android_super_partition_mib,
+    ensure_payload_dumper_go,
+    remove_android_refind_stanza,
+    upsert_android_refind_stanza,
+)
+from multiboot_common import (
+    run_command as run,
+)
 
 POOL_MNT = Path("/mnt/multiboot_maint_pool")
 EFI_MNT = Path("/mnt/multiboot_maint_efi")
@@ -200,14 +223,231 @@ def add_or_reinstall_single_os(p_efi: str, p_boot: str, p_btrfs: str):
 
     user_cfg = installer.prompt_user_config(include_mok_note=False)
     mok = installer.generate_local_mok()
+    font_policy = installer.select_font_policy()
+    install_rocm, install_rocm_dev = installer.select_rocm_options()
 
     installer.ensure_shared_subvolumes(POOL_MNT)
     installer.create_single_os_subvolumes(POOL_MNT, distro)
 
-    installer.bootstrap_distro(p_efi, p_boot, p_btrfs, distro, user_cfg, mok)
+    installer.bootstrap_distro(
+        p_efi,
+        p_boot,
+        p_btrfs,
+        distro,
+        user_cfg,
+        mok,
+        font_policy,
+        install_rocm,
+        install_rocm_dev,
+    )
 
     sync_refind_kernels(p_efi, p_boot, p_btrfs)
     print(f"\n=== {distro['name']} ({os_id}/) successfully installed with KVM/libvirt & added to rEFInd! ===")
+
+
+def _android_disk_from_pool_partition(p_btrfs: str) -> Path:
+    parent = subprocess.check_output(["lsblk", "-no", "PKNAME", p_btrfs], text=True).strip()
+    if not parent:
+        raise RuntimeError(f"Unable to resolve parent disk for {p_btrfs}")
+    return Path("/dev") / parent
+
+
+def _android_partitions_exist(disk: Path) -> bool:
+    output = subprocess.check_output(
+        ["lsblk", "--noheadings", "--output", "PARTLABEL", str(disk)],
+        text=True,
+    )
+    labels = {line.strip() for line in output.splitlines()}
+    return bool(labels & ({"super", ANDROID_DATA_LABEL} | {label for label, _ in ANDROID_GPT_SPECS}))
+
+
+def _require_android_tools(requires_payload: bool, is_sparse_super: bool) -> bool:
+    required = {
+        "mkfs.f2fs",
+        "blockdev",
+        "btrfs",
+        "dd",
+        "lsblk",
+        "mkfs.ext4",
+        "mokutil",
+        "mount",
+        "openssl",
+        "partprobe",
+        "sgdisk",
+        "sbsign",
+        "udevadm",
+        "umount",
+    }
+    if requires_payload:
+        required.add("lpmake")
+    if is_sparse_super:
+        required.add("simg2img")
+    missing = [tool for tool in required if shutil.which(tool) is None]
+    if missing:
+        print(f"Android provisioning requires these host tools: {', '.join(missing)}")
+        return False
+    return True
+
+
+def _mount_android_efi(p_efi: str) -> bool:
+    if not p_efi:
+        raise RuntimeError("EFI partition not found; cannot manage Android Secure Boot files")
+    EFI_MNT.mkdir(parents=True, exist_ok=True)
+    mounted_here = not os.path.ismount(EFI_MNT)
+    if mounted_here:
+        run(["mount", p_efi, str(EFI_MNT)])
+    return mounted_here
+
+
+def _ensure_android_mok_enrollment(mok: dict[str, Path]) -> bool:
+    check = subprocess.run(
+        ["mokutil", "--test-key", str(mok["der"])],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check.returncode == 0:
+        return False
+
+    while True:
+        password = getpass.getpass("Set a temporary MOK enrollment password: ")
+        confirmation = getpass.getpass("Confirm the MOK enrollment password: ")
+        if password and password == confirmation:
+            break
+        print("Passwords did not match or were empty.")
+    run(["mokutil", "--import", str(mok["der"])], input_text=f"{password}\n{password}\n")
+    return True
+
+
+def install_or_reinstall_android(p_efi: str, p_btrfs: str) -> None:
+    if not p_efi or not p_btrfs:
+        print("Error: Missing EFI or MULTIBOOT_POOL partition.")
+        return
+
+    archive_text = input("Path to local Android fastboot/image or OTA ZIP: ").strip()
+    archive_path = Path(archive_text).expanduser()
+    if not archive_path.is_file():
+        print(f"Android archive does not exist: {archive_path}")
+        return
+
+    while True:
+        data_text = input(f"Userdata size in MiB (minimum {ANDROID_MIN_DATA_MIB}, default 32768): ").strip()
+        if not data_text:
+            userdata_mib = 32768
+            break
+        if data_text.isdigit() and int(data_text) >= ANDROID_MIN_DATA_MIB:
+            userdata_mib = int(data_text)
+            break
+        print(f"Enter a whole number of MiB, at least {ANDROID_MIN_DATA_MIB}.")
+
+    disk = _android_disk_from_pool_partition(p_btrfs)
+    arch = installer.get_arch_spec()["family"]
+    installer.prepare_installer_cache()
+    staging_dir = CACHE_DIR / "android"
+    with zipfile.ZipFile(archive_path) as archive:
+        has_payload = any(Path(name).name == "payload.bin" for name in archive.namelist())
+    if has_payload and shutil.which("lpmake") is None:
+        print("Android OTA provisioning requires the lpmake host tool.")
+        return
+    payload_dumper = None
+    if has_payload:
+        payload_dumper = ensure_payload_dumper_go(
+            arch,
+            persistent_cache_dir=POOL_MNT / "shared" / "@libvirt" / ".multiboot_installer_cache",
+        )
+    artifacts = extract_aosp_release_archive(archive_path, staging_dir, payload_dumper_bin=payload_dumper)
+    with artifacts.super_img.open("rb") as super_file:
+        is_sparse_super = super_file.read(4) == b"\x3a\xff\x26\xed"
+    if not _require_android_tools(has_payload, is_sparse_super):
+        return
+    super_mib = android_super_partition_mib(super_image_expanded_size(artifacts.super_img))
+    total_android_mib = (
+        sum(size for _, size in ANDROID_GPT_SPECS)
+        + super_mib
+        + userdata_mib
+        + 64
+    )
+
+    if _android_partitions_exist(disk):
+        confirmation = input("Android partitions already exist. Type 'REINSTALL ANDROID' to replace them: ").strip()
+        if confirmation != "REINSTALL ANDROID":
+            print("Android reinstall cancelled.")
+            return
+
+    mok = installer.generate_local_mok()
+    mok_import_queued = _ensure_android_mok_enrollment(mok)
+    mounted_here = _mount_android_efi(p_efi)
+    partition_change_attempted = False
+    try:
+        if _android_partitions_exist(disk):
+            partition_change_attempted = True
+            wipe_android_install(disk, POOL_MNT, EFI_MNT)
+            remove_android_refind_stanza(EFI_MNT / "EFI" / "refind" / "refind.conf")
+
+        partition_change_attempted = True
+        shrink_btrfs_pool_for_android(disk, POOL_MNT, total_android_mib)
+        allocate_android_gpt_partitions(disk, userdata_mib, super_mib)
+        format_and_flash_android_partitions(artifacts.super_img, disk)
+
+        stanza = stage_signed_android_boot(
+            efi_mount=EFI_MNT,
+            kernel_src=artifacts.kernel,
+            initrd_src=artifacts.initrd,
+            mok_priv=mok["key"],
+            mok_crt=mok["crt"],
+            disk=disk,
+            arch=arch,
+            dtb_src=artifacts.dtb,
+        )
+        upsert_android_refind_stanza(EFI_MNT / "EFI" / "refind" / "refind.conf", stanza)
+        run(["sync"])
+        if mok_import_queued:
+            print("Android installed. Enroll the queued MOK in MokManager on the next reboot.")
+        else:
+            print("Android installed and added to rEFInd.")
+    except Exception as install_error:
+        if partition_change_attempted:
+            try:
+                wipe_android_install(
+                    disk,
+                    POOL_MNT,
+                    EFI_MNT,
+                    require_android_partitions=False,
+                )
+                remove_android_refind_stanza(EFI_MNT / "EFI" / "refind" / "refind.conf")
+            except Exception as cleanup_error:
+                raise RuntimeError(
+                    f"Android provisioning failed ({install_error}); automatic disk cleanup also failed "
+                    f"({cleanup_error})"
+                ) from cleanup_error
+        raise
+    finally:
+        if mounted_here:
+            run(["umount", str(EFI_MNT)])
+
+
+def wipe_android(p_efi: str, p_btrfs: str) -> None:
+    if not p_efi or not p_btrfs:
+        print("Error: Missing EFI or MULTIBOOT_POOL partition.")
+        return
+    disk = _android_disk_from_pool_partition(p_btrfs)
+    if not _android_partitions_exist(disk):
+        print("No Android partitions found.")
+        return
+    confirmation = input("Type 'WIPE ANDROID' to delete Android and reclaim its space: ").strip()
+    if confirmation != "WIPE ANDROID":
+        print("Android wipe cancelled.")
+        return
+
+    mounted_here = _mount_android_efi(p_efi)
+    try:
+        wipe_android_install(disk, POOL_MNT, EFI_MNT)
+        remove_android_refind_stanza(EFI_MNT / "EFI" / "refind" / "refind.conf")
+        run(["sync"])
+        print("Android partitions removed and MULTIBOOT_POOL expanded.")
+    finally:
+        if mounted_here:
+            run(["umount", str(EFI_MNT)])
 
 
 def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
@@ -219,10 +459,6 @@ def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
     partuuid_btrfs = subprocess.check_output(
         ["blkid", "-s", "PARTUUID", "-o", "value", p_btrfs], text=True
     ).strip()
-    partuuid_boot = (
-        subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_boot], text=True).strip()
-        if p_boot else ""
-    )
     partuuid_efi = (
         subprocess.check_output(["blkid", "-s", "PARTUUID", "-o", "value", p_efi], text=True).strip()
         if p_efi else ""
@@ -598,7 +834,9 @@ def main():
             print("  [12] Verify Box64 binfmt support on this system")
             print("  [13] Enable Firefox H.264 playback on Fedora and Debian")
             print("  [14] Set up Distrobox across installed systems")
-            print("  [15] Exit")
+            print("  [15] Install / Reinstall Android from an image or OTA ZIP")
+            print("  [16] Wipe Android and reclaim its disk space")
+            print("  [17] Exit")
 
             choice = input("Select action: ").strip()
             if choice == "1":
@@ -630,6 +868,10 @@ def main():
             elif choice == "14":
                 setup_distrobox_for_installed_os(p_btrfs)
             elif choice == "15":
+                install_or_reinstall_android(p_efi, p_btrfs)
+            elif choice == "16":
+                wipe_android(p_efi, p_btrfs)
+            elif choice == "17":
                 break
             else:
                 print("Invalid choice.")

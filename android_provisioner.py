@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import os
-import re
 import gzip
 import lzma
+import re
 import shutil
 import struct
 import subprocess
@@ -11,8 +10,18 @@ import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
+
+from multiboot_common import (
+    ANDROID_DATA_LABEL,
+    ANDROID_GPT_SPECS,
+    ANDROID_MIN_DATA_MIB,
+    ANDROID_SUPER_MIN_MIB,
+    get_android_arch_config,
+)
 
 DYNAMIC_PARTITIONS: Final[tuple[str, ...]] = ("system", "vendor", "product", "odm", "system_ext")
+
 
 @dataclass(frozen=True)
 class ExtractedAndroidArtifacts:
@@ -21,16 +30,15 @@ class ExtractedAndroidArtifacts:
     super_img: Path
     dtb: Path | None = None
 
-from multiboot_common import (
-    ANDROID_DATA_LABEL,
-    ANDROID_GPT_SPECS,
-    ANDROID_MIN_DATA_MIB,
-    get_android_arch_config,
-)
-
 
 def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, check=check, text=True, capture_output=True)
+    result = subprocess.run(cmd, check=False, text=True, capture_output=True)
+    if check and result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(
+            f"Command failed with exit code {result.returncode}: {' '.join(cmd)}" + (f"\n{detail}" if detail else "")
+        )
+    return result
 
 
 def resolve_android_boot_device(disk: Path) -> str:
@@ -47,10 +55,50 @@ def resolve_android_boot_device(disk: Path) -> str:
 def get_btrfs_part_number(disk: Path) -> int:
     """Find the GPT partition number labeled MULTIBOOT_POOL."""
     res = run_cmd(["sgdisk", "-p", str(disk)])
-    for line in res.stdout.splitlines():
-        if "MULTIBOOT_POOL" in line:
-            return int(line.strip().split()[0])
+    for part_num, _, _, label in _parse_partition_table(res.stdout):
+        if label == "MULTIBOOT_POOL":
+            return part_num
     raise RuntimeError(f"MULTIBOOT_POOL partition not found on {disk}")
+
+
+def _parse_partition_table(output: str) -> list[tuple[int, int, int, str]]:
+    partitions: list[tuple[int, int, int, str]] = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and fields[0].isdigit() and fields[1].isdigit() and fields[2].isdigit():
+            partitions.append((int(fields[0]), int(fields[1]), int(fields[2]), " ".join(fields[6:])))
+    return partitions
+
+
+def _partition_device_by_label(disk: Path, label: str) -> Path:
+    result = run_cmd(["lsblk", "--noheadings", "--paths", "--output", "NAME,PARTLABEL", str(disk)])
+    devices = [
+        fields[0]
+        for line in result.stdout.splitlines()
+        if len(fields := line.split(maxsplit=1)) == 2 and fields[1] == label
+    ]
+    if len(devices) != 1:
+        raise RuntimeError(f"Expected exactly one {label!r} partition on {disk}, found {len(devices)}")
+    return Path(devices[0])
+
+
+def super_image_expanded_size(super_img: Path) -> int:
+    with super_img.open("rb") as image_file:
+        header = image_file.read(28)
+    if len(header) < 4:
+        raise ValueError(f"Truncated Android super image: {super_img}")
+    if header[:4] != b"\x3a\xff\x26\xed":
+        image_size = super_img.stat().st_size
+        if image_size == 0:
+            raise ValueError(f"Android super image is empty: {super_img}")
+        return image_size
+    if len(header) < 28:
+        raise ValueError(f"Truncated Android sparse image: {super_img}")
+    block_size = struct.unpack_from("<I", header, 12)[0]
+    total_blocks = struct.unpack_from("<I", header, 16)[0]
+    if block_size == 0 or total_blocks == 0:
+        raise ValueError(f"Invalid Android sparse image dimensions: {super_img}")
+    return block_size * total_blocks
 
 
 def shrink_btrfs_pool_for_android(
@@ -59,8 +107,13 @@ def shrink_btrfs_pool_for_android(
     total_android_mib: int,
 ) -> None:
     """Shrinks MULTIBOOT_POOL filesystem and GPT boundary to free tail sectors."""
+    if total_android_mib <= 0:
+        raise ValueError("Android partition space must be greater than zero")
     part_num = get_btrfs_part_number(disk)
-    btrfs_part = Path(f"{disk}p{part_num}" if disk.name[-1].isdigit() else f"{disk}{part_num}")
+    partitions = _parse_partition_table(run_cmd(["sgdisk", "-p", str(disk)]).stdout)
+    pool_end = next(end for number, _, end, _ in partitions if number == part_num)
+    if any(start > pool_end for _, start, _, _ in partitions):
+        raise RuntimeError("MULTIBOOT_POOL must be the last partition on disk to allocate Android space")
 
     # 1. Shrink Btrfs filesystem online with a 512 MiB safety margin
     shrink_fs_mib = total_android_mib + 512
@@ -77,14 +130,16 @@ def shrink_btrfs_pool_for_android(
     last_sector = int(end_match.group(1))
     sectors_to_free = (total_android_mib * 1024 * 1024) // 512
     new_last_sector = last_sector - sectors_to_free
+    if new_last_sector <= first_sector:
+        raise RuntimeError("Not enough space remains for the MULTIBOOT_POOL partition")
 
     # Recreate partition entry with identical start sector & PARTUUID, smaller end sector
     guid_match = re.search(r"Partition unique GUID:\s+([0-9A-Fa-f-]+)", info)
     part_guid = guid_match.group(1) if guid_match else ""
 
-    run_cmd(["sgdisk", f"--delete={part_num}", str(disk)])
     sgdisk_cmd = [
         "sgdisk",
+        f"--delete={part_num}",
         f"--new={part_num}:{first_sector}:{new_last_sector}",
         f"--change-name={part_num}:MULTIBOOT_POOL",
         f"--typecode={part_num}:8300",
@@ -98,47 +153,66 @@ def shrink_btrfs_pool_for_android(
     run_cmd(["udevadm", "settle"])
     # Expand filesystem back up to exact new GPT boundary
     run_cmd(["btrfs", "filesystem", "resize", "max", str(btrfs_mount)])
-    _ = btrfs_part
 
 
-def allocate_android_gpt_partitions(disk: Path, userdata_mib: int) -> None:
+def allocate_android_gpt_partitions(disk: Path, userdata_mib: int, super_mib: int) -> None:
     """Creates misc, metadata, super, and userdata GPT slices in free tail space."""
     if userdata_mib < ANDROID_MIN_DATA_MIB:
         raise ValueError(f"userdata must be at least {ANDROID_MIN_DATA_MIB} MiB")
+    if super_mib < ANDROID_SUPER_MIN_MIB:
+        raise ValueError(f"super partition must be at least {ANDROID_SUPER_MIN_MIB} MiB")
 
-    for label, size_mib in ANDROID_GPT_SPECS:
-        run_cmd([
+    existing = {label for _, _, _, label in _parse_partition_table(run_cmd(["sgdisk", "-p", str(disk)]).stdout)}
+    target_labels = {label for label, _ in ANDROID_GPT_SPECS} | {"super", ANDROID_DATA_LABEL}
+    collisions = existing & target_labels
+    if collisions:
+        raise RuntimeError(f"Android partition labels already exist on {disk}: {', '.join(sorted(collisions))}")
+
+    for label, size_mib in (*ANDROID_GPT_SPECS, ("super", super_mib)):
+        run_cmd(
+            [
+                "sgdisk",
+                f"--new=0:0:+{size_mib}M",
+                "--change-name=0:" + label,
+                "--typecode=0:8300",
+                str(disk),
+            ]
+        )
+
+    run_cmd(
+        [
             "sgdisk",
-            f"--new=0:0:+{size_mib}M",
-            "--change-name=0:" + label,
+            f"--new=0:0:+{userdata_mib}M",
+            f"--change-name=0:{ANDROID_DATA_LABEL}",
             "--typecode=0:8300",
             str(disk),
-        ])
-
-    run_cmd([
-        "sgdisk",
-        f"--new=0:0:+{userdata_mib}M",
-        f"--change-name=0:{ANDROID_DATA_LABEL}",
-        "--typecode=0:8300",
-        str(disk),
-    ])
+        ]
+    )
 
     run_cmd(["partprobe", str(disk)])
     run_cmd(["udevadm", "settle"])
     time.sleep(1.0)
 
 
-def format_and_flash_android_partitions(super_img: Path) -> None:
-    """Flashes sparse super.img and formats metadata, misc, and userdata."""
-    by_label = Path("/dev/disk/by-partlabel")
-    misc_dev = by_label / "misc"
-    meta_dev = by_label / "metadata"
-    super_dev = by_label / "super"
-    data_dev = by_label / ANDROID_DATA_LABEL
+def format_and_flash_android_partitions(super_img: Path, disk: Path) -> None:
+    """Flashes sparse super.img and formats metadata, misc, and userdata on disk."""
+    misc_dev = _partition_device_by_label(disk, "misc")
+    meta_dev = _partition_device_by_label(disk, "metadata")
+    super_dev = _partition_device_by_label(disk, "super")
+    data_dev = _partition_device_by_label(disk, ANDROID_DATA_LABEL)
 
     for dev in (misc_dev, meta_dev, super_dev, data_dev):
         if not dev.exists():
             raise FileNotFoundError(f"Expected Android partition symlink missing: {dev}")
+
+    with super_img.open("rb") as image_file:
+        magic = image_file.read(4)
+    expanded_size = super_image_expanded_size(super_img)
+    device_size = int(run_cmd(["blockdev", "--getsize64", str(super_dev)]).stdout.strip())
+    if expanded_size > device_size:
+        raise ValueError(
+            f"super image requires {expanded_size} bytes, but partition {super_dev} has {device_size} bytes"
+        )
 
     # 1. Zero misc (BCB)
     run_cmd(["dd", "if=/dev/zero", f"of={misc_dev}", "bs=1M", "count=4", "conv=fsync"])
@@ -147,13 +221,12 @@ def format_and_flash_android_partitions(super_img: Path) -> None:
     run_cmd(["mkfs.ext4", "-F", "-L", "metadata", str(meta_dev)])
 
     # 3. Flash sparse or raw super.img
-    magic = super_img.read_bytes()[:4]
     if magic == b"\x3a\xff\x26\xed":  # Android sparse image magic
         run_cmd(["simg2img", str(super_img), str(super_dev)])
     else:
         run_cmd(["dd", f"if={super_img}", f"of={super_dev}", "bs=4M", "conv=fsync"])
 
-    # 4. Format userdata with F2FS Android feature flags (fallback to ext4)
+    # 4. Format userdata with Android's required F2FS feature flags
     f2fs_res = run_cmd(
         [
             "mkfs.f2fs",
@@ -167,7 +240,8 @@ def format_and_flash_android_partitions(super_img: Path) -> None:
         check=False,
     )
     if f2fs_res.returncode != 0:
-        run_cmd(["mkfs.ext4", "-F", "-L", "userdata", str(data_dev)])
+        error = (f2fs_res.stderr or "").strip()
+        raise RuntimeError(f"Failed to format userdata as F2FS: {error or f'f2fs-tools exit {f2fs_res.returncode}'}")
 
 
 def stage_signed_android_boot(
@@ -178,6 +252,7 @@ def stage_signed_android_boot(
     mok_crt: Path,
     disk: Path,
     arch: str,
+    dtb_src: Path | None = None,
 ) -> str:
     """Signs Android kernel with MOK, copies to \\EFI\\android, and returns rEFInd stanza."""
     cfg = get_android_arch_config(arch)
@@ -187,16 +262,18 @@ def stage_signed_android_boot(
     signed_kernel = android_efi_dir / cfg.kernel_name
     staged_initrd = android_efi_dir / "initrd.img"
 
-    run_cmd([
-        "sbsign",
-        "--key",
-        str(mok_priv),
-        "--cert",
-        str(mok_crt),
-        "--output",
-        str(signed_kernel),
-        str(kernel_src),
-    ])
+    run_cmd(
+        [
+            "sbsign",
+            "--key",
+            str(mok_priv),
+            "--cert",
+            str(mok_crt),
+            "--output",
+            str(signed_kernel),
+            str(kernel_src),
+        ]
+    )
     shutil.copy2(initrd_src, staged_initrd)
 
     boot_dev = resolve_android_boot_device(disk)
@@ -205,10 +282,12 @@ def stage_signed_android_boot(
         f"androidboot.boot_devices={boot_dev} {cfg.extra_cmdline} quiet"
     )
 
-        dtb_line = ""
-    if artifacts.dtb is not None:
-        shutil.copy2(artifacts.dtb, android_efi_dir / "android.dtb")
+    dtb_line = ""
+    if dtb_src is not None:
+        shutil.copy2(dtb_src, android_efi_dir / "android.dtb")
         dtb_line = "    devicetree /EFI/android/android.dtb\n"
+    else:
+        (android_efi_dir / "android.dtb").unlink(missing_ok=True)
 
     return (
         'menuentry "Android (LineageOS / AOSP)" {\n'
@@ -222,40 +301,43 @@ def stage_signed_android_boot(
     )
 
 
-def wipe_android_install(disk: Path, btrfs_mount: Path, efi_mount: Path) -> None:
+def wipe_android_install(
+    disk: Path,
+    btrfs_mount: Path,
+    efi_mount: Path,
+    require_android_partitions: bool = True,
+) -> None:
     """Deletes Android GPT partitions, removes /EFI/android, and reclaims Btrfs space."""
-    target_labels = {label for label, _ in ANDROID_GPT_SPECS} | {ANDROID_DATA_LABEL}
+    target_labels = {label for label, _ in ANDROID_GPT_SPECS} | {"super", ANDROID_DATA_LABEL}
     res = run_cmd(["sgdisk", "-p", str(disk)])
+    partitions = _parse_partition_table(res.stdout)
+    part_nums_to_delete = [part_num for part_num, _, _, label in partitions if label in target_labels]
+    if not part_nums_to_delete and require_android_partitions:
+        raise RuntimeError(f"No Android partitions found on {disk}")
 
-    part_nums_to_delete: list[int] = []
-    for line in res.stdout.splitlines():
-        tokens = line.strip().split()
-        if len(tokens) >= 7 and tokens[0].isdigit():
-            label = tokens[-1]
-            if label in target_labels:
-                part_nums_to_delete.append(int(tokens[0]))
-
-    for pnum in sorted(part_nums_to_delete, reverse=True):
-        run_cmd(["sgdisk", f"--delete={pnum}", str(disk)])
-
-    # Expand MULTIBOOT_POOL back to end of disk
     btrfs_num = get_btrfs_part_number(disk)
+    pool_end = next(end for number, _, end, _ in partitions if number == btrfs_num)
+    if any(start > pool_end and label not in target_labels for _, start, _, label in partitions):
+        raise RuntimeError("Refusing to expand MULTIBOOT_POOL over non-Android partitions")
+
+    # Expand MULTIBOOT_POOL back to end of disk without an intermediate deletion.
     info = run_cmd(["sgdisk", "-i", str(btrfs_num), str(disk)]).stdout
     start_match = re.search(r"First sector:\s+(\d+)", info)
     guid_match = re.search(r"Partition unique GUID:\s+([0-9A-Fa-f-]+)", info)
-    if start_match:
-        first_sector = int(start_match.group(1))
-        run_cmd(["sgdisk", f"--delete={btrfs_num}", str(disk)])
-        cmd = [
-            "sgdisk",
-            f"--new={btrfs_num}:{first_sector}:0",
-            f"--change-name={btrfs_num}:MULTIBOOT_POOL",
-            f"--typecode={btrfs_num}:8300",
-        ]
-        if guid_match:
-            cmd.append(f"--partition-guid={btrfs_num}:{guid_match.group(1)}")
-        cmd.append(str(disk))
-        run_cmd(cmd)
+    if not start_match or not guid_match:
+        raise RuntimeError("Failed to parse MULTIBOOT_POOL partition identity")
+    first_sector = int(start_match.group(1))
+    cmd = [
+        "sgdisk",
+        *[f"--delete={pnum}" for pnum in sorted(part_nums_to_delete, reverse=True)],
+        f"--delete={btrfs_num}",
+        f"--new={btrfs_num}:{first_sector}:0",
+        f"--change-name={btrfs_num}:MULTIBOOT_POOL",
+        f"--typecode={btrfs_num}:8300",
+        f"--partition-guid={btrfs_num}:{guid_match.group(1)}",
+        str(disk),
+    ]
+    run_cmd(cmd)
 
     run_cmd(["partprobe", str(disk)])
     run_cmd(["udevadm", "settle"])
@@ -264,8 +346,11 @@ def wipe_android_install(disk: Path, btrfs_mount: Path, efi_mount: Path) -> None
     android_efi_dir = efi_mount / "EFI" / "android"
     if android_efi_dir.exists():
         shutil.rmtree(android_efi_dir)
-        
+
+
 def _align(offset: int, page_size: int) -> int:
+    if page_size <= 0 or page_size & (page_size - 1):
+        raise ValueError(f"Invalid Android boot image page size: {page_size}")
     return (offset + page_size - 1) & ~(page_size - 1)
 
 
@@ -294,9 +379,7 @@ def unpack_android_boot_img(boot_img: Path, out_dir: Path) -> tuple[Path, Path, 
         return kernel_path, initrd_path, None
 
     # Boot header v0/v1/v2
-    kernel_size, _, ramdisk_size, _, second_size, _, _, page_size = struct.unpack_from(
-        "<IIIIIIII", data, 8
-    )
+    kernel_size, _, ramdisk_size, _, second_size, _, _, page_size = struct.unpack_from("<IIIIIIII", data, 8)
     k_off = page_size
     r_off = _align(k_off + kernel_size, page_size)
     s_off = _align(r_off + ramdisk_size, page_size)
@@ -329,9 +412,7 @@ def merge_vendor_boot_ramdisk(
     if data[:8] != b"VNDRBOOT":
         raise ValueError(f"Invalid vendor_boot magic in {vendor_boot_img}")
 
-    header_version, page_size, _, _, vendor_ramdisk_size = struct.unpack_from(
-        "<IIIII", data, 8
-    )
+    header_version, page_size, _, _, vendor_ramdisk_size = struct.unpack_from("<IIIII", data, 8)
     # Header size is 2112 bytes for v3, 2128 bytes for v4
     hdr_size = 2128 if header_version >= 4 else 2112
     vr_off = _align(hdr_size, page_size)
@@ -353,6 +434,7 @@ def merge_vendor_boot_ramdisk(
 
     return merged_initrd, dtb_path
 
+
 def extract_and_build_super_from_payload(
     payload_bin: Path,
     staging_dir: Path,
@@ -360,15 +442,21 @@ def extract_and_build_super_from_payload(
 ) -> tuple[Path, Path | None, Path]:
     """Extracts OTA payload.bin and builds a dynamic super.img via lpmake."""
     ota_out = staging_dir / "ota_extracted"
+    if ota_out.is_symlink():
+        raise RuntimeError(f"Refusing to use symlinked Android extraction directory: {ota_out}")
+    if ota_out.exists():
+        shutil.rmtree(ota_out)
     ota_out.mkdir(parents=True, exist_ok=True)
 
     # 1. Extract all partitions from payload.bin
-    run_cmd([
-        str(payload_dumper_bin),
-        "-o",
-        str(ota_out),
-        str(payload_bin),
-    ])
+    run_cmd(
+        [
+            str(payload_dumper_bin),
+            "-o",
+            str(ota_out),
+            str(payload_bin),
+        ]
+    )
 
     boot_img = ota_out / "boot.img"
     if not boot_img.exists():
@@ -379,19 +467,21 @@ def extract_and_build_super_from_payload(
 
     # 2. Collect present dynamic logical partitions and calculate total size
     found_parts: list[tuple[str, Path, int]] = []
-    total_logical_bytes = 0
     for part_name in DYNAMIC_PARTITIONS:
         part_img = ota_out / f"{part_name}.img"
         if part_img.exists() and part_img.stat().st_size > 0:
             size = part_img.stat().st_size
             found_parts.append((part_name, part_img, size))
-            total_logical_bytes += size
 
     if not found_parts:
         raise FileNotFoundError("No dynamic logical partitions (system/vendor) found in payload.bin")
 
     # 3. Assemble raw super.img (add 64 MiB metadata/alignment headroom, rounded to 4 MiB)
     super_img = staging_dir / "super.img"
+    super_img.unlink(missing_ok=True)
+    alignment = 1024 * 1024
+    group_size = sum((size + alignment - 1) // alignment * alignment for _, _, size in found_parts)
+    total_logical_bytes = sum(size for _, _, size in found_parts)
     raw_super_size = ((total_logical_bytes + (64 * 1024 * 1024)) + 0x3FFFFF) & ~0x3FFFFF
 
     lpmake_cmd: list[str] = [
@@ -405,16 +495,20 @@ def extract_and_build_super_from_payload(
         "--device",
         f"super:{raw_super_size}",
         "--group",
-        f"main:{total_logical_bytes}",
+        f"main:{group_size}",
+        "--alignment",
+        str(alignment),
     ]
 
     for part_name, part_img, size in found_parts:
-        lpmake_cmd.extend([
-            "--partition",
-            f"{part_name}:readonly:{size}:main",
-            "--image",
-            f"{part_name}={part_img}",
-        ])
+        lpmake_cmd.extend(
+            [
+                "--partition",
+                f"{part_name}:readonly:{size}:main",
+                "--image",
+                f"{part_name}={part_img}",
+            ]
+        )
 
     lpmake_cmd.extend(["--output", str(super_img)])
     run_cmd(lpmake_cmd)
@@ -425,6 +519,7 @@ def extract_and_build_super_from_payload(
 
     return boot_img, resolved_vendor_boot, super_img
 
+
 def extract_aosp_release_archive(
     archive_path: Path,
     staging_dir: Path,
@@ -434,14 +529,25 @@ def extract_aosp_release_archive(
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(archive_path, "r") as zf:
-        members = {Path(name).name: name for name in zf.namelist() if not name.endswith("/")}
+        members: dict[str, str] = {}
+        for member in zf.namelist():
+            if member.endswith("/"):
+                continue
+            name = Path(member).name
+            if name in members:
+                raise ValueError(f"Archive contains ambiguous duplicate filename: {name}")
+            members[name] = member
+
+        def extract_member(name: str) -> Path:
+            destination = staging_dir / name
+            with zf.open(members[name]) as source, destination.open("wb") as target:
+                shutil.copyfileobj(source, target)
+            return destination
 
         if "payload.bin" in members:
             if payload_dumper_bin is None or not payload_dumper_bin.exists():
-                raise RuntimeError(
-                    "Archive contains payload.bin, but payload-dumper-go binary was not provided"
-                )
-            payload_path = Path(zf.extract(members["payload.bin"], staging_dir))
+                raise RuntimeError("Archive contains payload.bin, but payload-dumper-go binary was not provided")
+            payload_path = extract_member("payload.bin")
             boot_img, vendor_boot_img, super_img = extract_and_build_super_from_payload(
                 payload_path, staging_dir, payload_dumper_bin
             )
@@ -451,12 +557,8 @@ def extract_aosp_release_archive(
             if "boot.img" not in members:
                 raise FileNotFoundError(f"Neither payload.bin nor boot.img found in {archive_path}")
 
-            boot_img = Path(zf.extract(members["boot.img"], staging_dir))
-            vendor_boot_img = (
-                Path(zf.extract(members["vendor_boot.img"], staging_dir))
-                if "vendor_boot.img" in members
-                else None
-            )
+            boot_img = extract_member("boot.img")
+            vendor_boot_img = extract_member("vendor_boot.img") if "vendor_boot.img" in members else None
 
             super_key = next(
                 (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
@@ -465,16 +567,16 @@ def extract_aosp_release_archive(
             if not super_key:
                 raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
 
-            extracted_super = Path(zf.extract(members[super_key], staging_dir))
+            extracted_super = extract_member(super_key)
             super_img = staging_dir / "super.img"
 
             if extracted_super.suffix == ".xz":
-                with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                with lzma.open(extracted_super, "rb") as lzma_source, super_img.open("wb") as dst:
+                    shutil.copyfileobj(lzma_source, dst)
                 extracted_super.unlink()
             elif extracted_super.suffix == ".gz":
-                with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                with gzip.open(extracted_super, "rb") as gzip_source, super_img.open("wb") as dst:
+                    shutil.copyfileobj(gzip_source, dst)
                 extracted_super.unlink()
 
     # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)

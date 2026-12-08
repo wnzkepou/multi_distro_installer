@@ -31,6 +31,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Alpine Community Repository: Enables the Community repository before package installation for both Alpine variants.
 - Alpine XFCE: Installs X.Org, LightDM's OpenRC service, `elogind`, and D-Bus; enables the services LightDM needs to start a graphical session.
 - Alpine Kernel Updates: Installs `kernel-hooks` and signs updated LTS kernels with the enrolled MOK; the maintenance helper can repair an unsigned kernel after `setup-alpine`.
+- Optional Android Images: The maintenance helper can provision or remove a LineageOS/AOSP fastboot image or OTA ZIP in GPT partitions after shrinking and later reclaiming space from `MULTIBOOT_POOL`. Android kernels are signed with the local MOK and added to rEFInd; userdata is at least 16 GiB.
 - Cross-Distro Windows 11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
 
 ## Supported Target Operating Systems (arm64 & amd64)
@@ -178,6 +179,8 @@ sudo ./multiboot_maint.py
 12. Verify Box64 binfmt support on this system: Executes minimal x86_64 and 32-bit x86 ELF smoke tests through the active kernel handlers; run after rebooting into a configured arm64 system.
 13. Enable Firefox H.264 playback: Installs Fedora's RPM Fusion `ffmpeg` or Debian's `ffmpeg` package on existing installations.
 14. Set up Distrobox: Installs Podman and Distrobox and configures the cross-OS launcher for each installed Fedora, Debian, and Alpine system.
+15. Install / Reinstall Android: Select a local fastboot/image or OTA ZIP, choose userdata size, and confirm replacement if Android partitions already exist. Android provisioning requires `mkfs.f2fs`, `mkfs.ext4`, `sgdisk`, `btrfs`, `partprobe`, `udevadm`, `lsblk`, `blockdev`, `dd`, `sbsign`, `mokutil`, `openssl`, `mount`, and `umount`; OTA ZIPs also require `lpmake`, while sparse `super.img` files require `simg2img`.
+16. Wipe Android: Removes Android GPT partitions and expands `MULTIBOOT_POOL` to reclaim the space.
 
 ### 4. Windows 11 KVM Guest Provisioning (arm64 & amd64)
 
@@ -208,11 +211,13 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request 
 ├── .github/workflows/ci.yml    # Dual-arch CI matrix (Ruff lint/format, Mypy typecheck, contract tests)
 ├── .gitignore                  # Protects MOK private keys, caches, ISOs, VM images, and bytecode
 ├── multiboot_common.py         # Shared architecture, command, and download configuration
+├── android_provisioner.py      # Android image extraction, GPT provisioning, flashing, and boot signing
 ├── config/zsh/                 # Portable Zsh and Starship configuration
 ├── multi_distro_installer.py   # Preflight, GPT/Btrfs setup, chroot bootstrap, Snapper & Secure Boot
 ├── multiboot_maint.py          # Interactive pool inspector, Snapper rollback, rEFInd sync & single-OS add
 ├── multiboot_distrobox.sh      # Cross-OS Distrobox launcher
 ├── win11_vm.py                 # Dual-arch Windows 11 KVM guest provisioner & cross-distro VM registrar
+├── tests/test_android_provisioner.py # Android contract and failure-path tests
 └── README.md                   # Architecture, usage & CI documentation
 ```
 
