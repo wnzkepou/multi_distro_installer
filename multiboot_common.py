@@ -95,6 +95,26 @@ ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
     "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
 }
 
+PAYLOAD_DUMPER_VERSION: Final[str] = "1.3.0"
+
+PAYLOAD_DUMPER_URLS: Final[dict[str, str]] = {
+    "amd64": (
+        f"https://github.com"
+        f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_amd64.tar.gz"
+    ),
+    "arm64": (
+        f"https://github.com"
+        f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz"
+    ),
+}
+
+# Extend ANDROID_HOST_TOOLS with lpmake for assembling dynamic super.img from OTA partitions
+ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
+    "simg2img": ("android-tools", "android-sdk-libsparse-utils"),
+    "lpmake": ("android-tools", "lpmake"),
+    "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
+}
+
 @dataclass(frozen=True)
 class AndroidArchConfig:
     arch: str
@@ -133,6 +153,57 @@ def get_android_arch_config(arch: str) -> AndroidArchConfig:
         kernel_name="kernel",
         boot_hardware="android_x86_64",
         extra_cmdline="androidboot.selinux=permissive",
+    )
+
+def extract_aosp_release_archive(archive_path: Path, staging_dir: Path) -> ExtractedAndroidArtifacts:
+    """Extracts boot.img, optional vendor_boot.img, and super.img from an AOSP/LineageOS zip."""
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        members = {Path(name).name: name for name in zf.namelist() if not name.endswith("/")}
+
+        if "boot.img" not in members:
+            raise FileNotFoundError(f"boot.img not found inside {archive_path}")
+
+        boot_img = Path(zf.extract(members["boot.img"], staging_dir))
+
+        vendor_boot_img: Path | None = None
+        if "vendor_boot.img" in members:
+            vendor_boot_img = Path(zf.extract(members["vendor_boot.img"], staging_dir))
+
+        # Locate super.img (or compressed super.img.xz / super.img.gz)
+        super_key = next(
+            (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
+            None,
+        )
+        if not super_key:
+            raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
+
+        extracted_super = Path(zf.extract(members[super_key], staging_dir))
+
+    # Decompress super.img if needed
+    super_img = staging_dir / "super.img"
+    if extracted_super.suffix == ".xz":
+        with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        extracted_super.unlink()
+    elif extracted_super.suffix == ".gz":
+        with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        extracted_super.unlink()
+
+    # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)
+    kernel, initrd, dtb = unpack_android_boot_img(boot_img, staging_dir)
+    if vendor_boot_img is not None:
+        initrd, vendor_dtb = merge_vendor_boot_ramdisk(vendor_boot_img, initrd, staging_dir)
+        if vendor_dtb is not None:
+            dtb = vendor_dtb
+
+    return ExtractedAndroidArtifacts(
+        kernel=kernel,
+        initrd=initrd,
+        super_img=super_img,
+        dtb=dtb,
     )
 
 def run_command(

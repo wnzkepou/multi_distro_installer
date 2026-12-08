@@ -203,12 +203,18 @@ def stage_signed_android_boot(
         f"androidboot.boot_devices={boot_dev} {cfg.extra_cmdline} quiet"
     )
 
+        dtb_line = ""
+    if artifacts.dtb is not None:
+        shutil.copy2(artifacts.dtb, android_efi_dir / "android.dtb")
+        dtb_line = "    devicetree /EFI/android/android.dtb\n"
+
     return (
-        'menuentry "Android (AOSP)" {\n'
+        'menuentry "Android (LineageOS / AOSP)" {\n'
         "    icon     /EFI/refind/icons/os_android.png\n"
         "    volume   EFI\n"
         f"    loader   /EFI/android/{cfg.kernel_name}\n"
         "    initrd   /EFI/android/initrd.img\n"
+        f"{dtb_line}"
         f'    options  "{options}"\n'
         "}\n"
     )
