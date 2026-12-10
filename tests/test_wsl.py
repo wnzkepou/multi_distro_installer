@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import wsl_maint
+import wsl_multi_distro_installer as wsl_installer
 from multiboot_common import DISTROS
 from wsl_multi_distro_installer import (
     WslDistroManager,
@@ -13,10 +15,17 @@ from wsl_multi_distro_installer import (
     WslStorageManager,
     build_requests,
     parse_rootfs_map,
+    provision_android_wsa,
+    select_distro_ids,
 )
 
 
 class WslTests(unittest.TestCase):
+    def test_android_is_a_supported_wsl_target_but_not_a_linux_rootfs_request(self):
+        self.assertIn("android_aosp", select_distro_ids(["android_aosp"]))
+        with self.assertRaisesRegex(ValueError, "Unsupported WSL distro ids"):
+            build_requests(["android_aosp"], {}, "dev", "secret")
+
     def test_rootfs_map_requires_real_archives(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             rootfs = Path(temp_dir) / "fedora.tar"
@@ -130,6 +139,46 @@ class WslTests(unittest.TestCase):
         self.assertIn("--name shared_libvirt", script)
         task_command = runner.run.call_args.args[0]
         self.assertIn("Register-ScheduledTask", task_command[-1])
+
+    def test_android_provisioning_packages_in_wsl_and_installs_on_windows(self):
+        runner = Mock()
+        runner.wsl.return_value.stdout = "/mnt/c/work"
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(
+                wsl_installer, "to_wsl_path", side_effect=["/mnt/c/pkg", "/mnt/c/src", "/mnt/c/out", "/mnt/c/cache"]
+            ),
+            patch.object(wsl_installer, "install_wsa_from_release") as install_wsa,
+        ):
+            root = Path(temp_dir)
+            source = root / "android"
+            source.mkdir()
+            exe = root / "WSA-Next.exe"
+            exe.write_bytes(b"MZ")
+            layout = WslLayout.create(root / "wsl")
+
+            provision_android_wsa(layout, runner, "Debian", source, exe, "x86_64")
+
+        package_command = runner.wsl.call_args.args[0]
+        self.assertEqual(package_command[4], "/mnt/c/pkg")
+        self.assertEqual(package_command[-1], "x86_64")
+        self.assertIn("/mnt/c/src", package_command)
+        install_wsa.assert_called_once()
+
+    def test_wsl_maintenance_routes_android_actions_to_wsa_next(self):
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(wsl_maint.platform, "system", return_value="Windows"),
+            patch.object(wsl_maint, "run_wsa_maint_action") as run_wsa,
+        ):
+            exe = Path(temp_dir) / "WSA-Next.exe"
+            output = Path(temp_dir) / "backup"
+            result = wsl_maint.main(
+                ["export", "--distro", "android_aosp", "--output", str(output), "--wsa-next-exe", str(exe)]
+            )
+
+        self.assertEqual(result, 0)
+        run_wsa.assert_called_once_with(exe, "export", output)
 
 
 if __name__ == "__main__":

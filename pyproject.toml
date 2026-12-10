@@ -39,6 +39,8 @@ files = [
     "multiboot_maint.py",
     "wsl_multi_distro_installer.py",
     "wsl_maint.py",
+    "wsa_vhdx_packager.py",
+    "wsa_host_orchestrator.py",
     "win11_vm.py",
 ]
 ignore_missing_imports = true

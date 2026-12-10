@@ -15,6 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiboot_common import DISTROS, DistroConfig, get_installer_arch_spec
+from wsa_host_orchestrator import install_wsa_from_release
+
+ANDROID_OS_ID = "android_aosp"
+DEFAULT_WSA_NEXT_EXE = Path(r"C:\Program Files\WSA-Next\WSA-Next.exe")
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,10 @@ class WslLayout:
     @property
     def shared_disks(self) -> tuple[WslDiskSpec, ...]:
         return (self.projects, self.containers, self.libvirt)
+
+    @property
+    def shared_projects_dir(self) -> Path:
+        return self.root / "shared_projects"
 
 
 @dataclass(frozen=True)
@@ -339,13 +347,12 @@ def select_distro_ids(values: Sequence[str]) -> list[str]:
     else:
         print("Available WSL distributions:")
         for key, distro in DISTROS.items():
-            if distro["type"] != "android":
-                print(f"  [{key}] {distro['name']} ({distro['id']})")
+            print(f"  [{key}] {distro['name']} ({distro['id']})")
         choices = input("Enter comma-separated system numbers: ").strip().split(",")
         selected = [DISTROS[choice.strip()]["id"] for choice in choices if choice.strip() in DISTROS]
 
-    wsl_distro_ids = {distro["id"] for distro in DISTROS.values() if distro["type"] != "android"}
-    invalid = [distro_id for distro_id in selected if distro_id not in wsl_distro_ids]
+    supported_distro_ids = {distro["id"] for distro in DISTROS.values()}
+    invalid = [distro_id for distro_id in selected if distro_id not in supported_distro_ids]
     if invalid:
         raise ValueError(f"Unsupported distro ids: {', '.join(invalid)}")
     if not selected:
@@ -371,8 +378,8 @@ def build_requests(
     username: str,
     password: str,
 ) -> list[WslInstallRequest]:
-    wsl_distro_ids = {distro["id"] for distro in DISTROS.values() if distro["type"] != "android"}
-    invalid = [distro_id for distro_id in distro_ids if distro_id not in wsl_distro_ids]
+    linux_distro_ids = {distro["id"] for distro in DISTROS.values() if distro["type"] != "android"}
+    invalid = [distro_id for distro_id in distro_ids if distro_id not in linux_distro_ids]
     if invalid:
         raise ValueError(f"Unsupported WSL distro ids: {', '.join(invalid)}")
     missing = [distro_id for distro_id in distro_ids if distro_id not in rootfs_by_id]
@@ -390,6 +397,68 @@ def build_requests(
     ]
 
 
+def to_wsl_path(runner: WslCommandRunner, helper_distro: str, windows_path: Path) -> str:
+    result = runner.wsl(
+        ["-d", helper_distro, "--", "wslpath", "-a", "-u", str(windows_path.resolve())],
+        capture_output=True,
+    )
+    translated = result.stdout.strip()
+    if not translated:
+        raise RuntimeError(f"WSL could not translate Windows path: {windows_path}")
+    return translated
+
+
+def provision_android_wsa(
+    layout: WslLayout,
+    runner: WslCommandRunner,
+    helper_distro: str,
+    android_source: Path,
+    wsa_next_exe: Path,
+    arch: str,
+) -> None:
+    if not android_source.is_dir():
+        raise ValueError(f"Android source directory does not exist: {android_source}")
+    if not wsa_next_exe.is_file():
+        raise FileNotFoundError(f"WSA-Next.exe not found at {wsa_next_exe}")
+
+    android_dir = layout.root / ANDROID_OS_ID
+    release_dir = android_dir / "release"
+    install_dir = android_dir / "install"
+    cache_dir = android_dir / "cache"
+    for directory in (release_dir, cache_dir, layout.shared_projects_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    repo_dir = Path(__file__).resolve().parent
+    packager_script = to_wsl_path(runner, helper_distro, repo_dir / "wsa_vhdx_packager.py")
+    wsl_source = to_wsl_path(runner, helper_distro, android_source)
+    wsl_output = to_wsl_path(runner, helper_distro, release_dir)
+    wsl_cache = to_wsl_path(runner, helper_distro, cache_dir)
+    runner.wsl(
+        [
+            "-d",
+            helper_distro,
+            "--",
+            "python3",
+            packager_script,
+            "--source-dir",
+            wsl_source,
+            "--output-dir",
+            wsl_output,
+            "--cache-dir",
+            wsl_cache,
+            "--arch",
+            arch,
+        ]
+    )
+    install_wsa_from_release(
+        wsa_next_exe=wsa_next_exe,
+        release_dir=release_dir,
+        install_dir=install_dir,
+        shared_projects_dir=layout.shared_projects_dir,
+        enable_adb=True,
+    )
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(os.environ.get("USERPROFILE", ".")) / "WSL")
@@ -402,6 +471,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Local rootfs tar for a selected distro; repeat for each distro",
     )
     parser.add_argument("--username")
+    parser.add_argument("--helper-distro", help="Existing WSL distro used to package Android images")
+    parser.add_argument("--android-source", type=Path, help="AOSP/WSA image directory for android_aosp")
+    parser.add_argument(
+        "--wsa-next-exe",
+        type=Path,
+        default=DEFAULT_WSA_NEXT_EXE,
+        help="Path to a self-built WSA-Next.exe",
+    )
     parser.add_argument("--force", action="store_true", help="Replace existing VHDX files and WSL distributions")
     return parser.parse_args(argv)
 
@@ -415,15 +492,32 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     distro_ids = select_distro_ids(args.distro)
     rootfs_by_id = parse_rootfs_map(args.rootfs)
-    username, password = prompt_credentials(args.username)
-    requests = build_requests(distro_ids, rootfs_by_id, username, password)
-    arch = get_installer_arch_spec()["family"]
-    print(f"Installing WSL2 distributions for {arch}: {', '.join(distro_ids)}")
-
+    host_arch = get_installer_arch_spec()["family"]
+    wsa_arch = "x86_64" if host_arch == "amd64" else "arm64"
     layout = WslLayout.create(args.root.expanduser().resolve())
     runner = WslCommandRunner()
-    installer = WslInstaller(layout, WslStorageManager(runner), WslDistroManager(runner))
-    installer.install(requests, force=args.force)
+    linux_distro_ids = [distro_id for distro_id in distro_ids if distro_id != ANDROID_OS_ID]
+    if linux_distro_ids:
+        username, password = prompt_credentials(args.username)
+        requests = build_requests(linux_distro_ids, rootfs_by_id, username, password)
+        print(f"Installing WSL2 distributions for {host_arch}: {', '.join(linux_distro_ids)}")
+        installer = WslInstaller(layout, WslStorageManager(runner), WslDistroManager(runner))
+        installer.install(requests, force=args.force)
+
+    if ANDROID_OS_ID in distro_ids:
+        if not args.helper_distro:
+            raise ValueError("--helper-distro is required when --distro android_aosp is selected")
+        if args.android_source is None:
+            raise ValueError("--android-source is required when --distro android_aosp is selected")
+        print(f"Installing WSA-Next Android for {wsa_arch}")
+        provision_android_wsa(
+            layout,
+            runner,
+            args.helper_distro,
+            args.android_source,
+            args.wsa_next_exe,
+            wsa_arch,
+        )
     print("WSL2 installation complete.")
     return 0
 

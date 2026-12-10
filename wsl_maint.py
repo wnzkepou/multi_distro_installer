@@ -10,7 +10,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from wsa_host_orchestrator import run_wsa_maint_action
 from wsl_multi_distro_installer import (
+    ANDROID_OS_ID,
+    DEFAULT_WSA_NEXT_EXE,
     WslCommandRunner,
     WslDistroManager,
     WslLayout,
@@ -61,22 +64,31 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     subparsers = parser.add_subparsers(dest="action", required=True)
 
     list_parser = subparsers.add_parser("list", help="List installed WSL distributions")
+    list_parser.add_argument("--distro", choices=(ANDROID_OS_ID,))
     list_parser.set_defaults(handler="list")
 
     export_parser = subparsers.add_parser("export", help="Export a distribution to a tar archive")
-    export_parser.add_argument("name")
-    export_parser.add_argument("archive", type=Path)
+    export_parser.add_argument("name", nargs="?")
+    export_parser.add_argument("archive", nargs="?", type=Path)
+    export_parser.add_argument("--distro", choices=(ANDROID_OS_ID,))
+    export_parser.add_argument("--output", type=Path)
     export_parser.set_defaults(handler="export")
 
     mount_parser = subparsers.add_parser("mount", help="Mount configured shared VHDX disks")
+    mount_parser.add_argument("--distro", choices=(ANDROID_OS_ID,))
     mount_parser.set_defaults(handler="mount")
 
     unmount_parser = subparsers.add_parser("unmount", help="Unmount configured shared VHDX disks")
+    unmount_parser.add_argument("--distro", choices=(ANDROID_OS_ID,))
     unmount_parser.set_defaults(handler="unmount")
 
     remove_parser = subparsers.add_parser("remove", help="Unregister a distribution and delete its VHDX directory")
-    remove_parser.add_argument("name")
+    remove_parser.add_argument("name", nargs="?")
+    remove_parser.add_argument("--distro", choices=(ANDROID_OS_ID,))
     remove_parser.set_defaults(handler="remove")
+
+    for subparser in subparsers.choices.values():
+        subparser.add_argument("--wsa-next-exe", type=Path, default=DEFAULT_WSA_NEXT_EXE)
     return parser.parse_args(argv)
 
 
@@ -89,16 +101,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     runner = WslCommandRunner()
     maintenance = WslMaintenance(layout, WslStorageManager(runner), WslDistroManager(runner))
 
+    if args.distro == ANDROID_OS_ID:
+        action = "status" if args.handler == "list" else args.handler
+        run_wsa_maint_action(args.wsa_next_exe, action, args.output)
+        return 0
+
     if args.handler == "list":
         for name in maintenance.list_distributions():
             print(name)
+        if args.wsa_next_exe.is_file():
+            run_wsa_maint_action(args.wsa_next_exe, "status")
     elif args.handler == "export":
+        if not args.name or not args.archive:
+            raise ValueError("Linux export requires name and archive")
         maintenance.export(args.name, args.archive)
     elif args.handler == "mount":
         maintenance.mount_shared()
     elif args.handler == "unmount":
         maintenance.unmount_shared()
     elif args.handler == "remove":
+        if not args.name:
+            raise ValueError("Linux remove requires a distribution name")
         maintenance.remove(args.name)
     return 0
 

@@ -34,6 +34,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Android as an install target: Select Android alongside Fedora, Debian, and Alpine during fresh installation. Supply a compatible LineageOS/AOSP image directory, fastboot ZIP, OTA ZIP, or tar archive before the target disk is changed. Android uses dedicated GPT partitions carved from the Btrfs pool (not a Linux subvolume); its architecture-matched UEFI-stub kernel is MOK-signed and added to rEFInd. Android can also be added, reinstalled, or wiped from maintenance. This direct EFI-kernel boot path does not provide U-Boot-managed A/B slot switching.
 - Cross-Distro Windows 11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
 - WSL2 Multi-Distro Storage (`wsl_multi_distro_installer.py`): Imports Fedora, Debian, and Alpine rootfs archives into separate ext4 VHDX instances, creates shared projects/containers/libvirt VHDX disks, and configures WSL startup, bind mounts, and a UID/GID 1000 user. It does not use bare-metal GPT, rEFInd, MOK, Btrfs, or kernel-signing components.
+- WSA-Next Android sibling (`wsa_vhdx_packager.py` / `wsa_host_orchestrator.py`): Packages WSA-compatible AOSP partitions into cached dynamic VHDX files and zstd streams, serves them over localhost with HTTP Range support, and delegates installation/lifecycle operations to a self-built WSA-Next.exe. Android is intentionally not imported as a Linux WSL distribution.
 
 ## Supported Target Operating Systems (arm64 & amd64)
 
@@ -138,6 +139,20 @@ python .\wsl_multi_distro_installer.py `
 
 Each selected distribution is imported from a local rootfs tar into its own ext4 VHDX. Shared projects, containers, and libvirt disks are created as dynamically expanding VHDX files and bind-mounted at `/srv/projects`, `/var/lib/containers`, and `/var/lib/libvirt/images`. The installer requires a helper WSL distribution to format newly created disks and registers a highest-privilege logon task to reattach shared disks after WSL shutdown. Use `wsl_maint.py list`, `export`, `mount`, `unmount`, and `remove` for ongoing management.
 
+To provision Android alongside Linux WSL distributions, add `--distro android_aosp`, `--helper-distro <existing-distro>`, `--android-source <AOSP-output-directory>`, and `--wsa-next-exe <self-built-WSA-Next.exe>`. The helper WSL distribution packages `system`, `system_ext`, `product`, and optional `vendor` images; the Windows host serves the resulting manifest locally and invokes WSA-Next. Custom unsigned releases require a self-built WSA-Next executable. Generic bare-metal Android images are not assumed to be WSA-compatible.
+
+```powershell
+python .\wsl_multi_distro_installer.py `
+  --root D:\WSL `
+  --helper-distro Debian `
+  --distro fedora_kde `
+  --distro android_aosp `
+  --rootfs fedora_kde=D:\rootfs\fedora.tar `
+  --android-source D:\aosp\out\target\product\wsa_x86_64 `
+  --wsa-next-exe D:\src\wsa-next\bin\WSA-Next.exe `
+  --username dev
+```
+
 ### Zsh, Zinit & Starship
 
 Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the initial user's login shell to Zsh. Git's global `init.defaultBranch` is set to `main` for both root and the initial user. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
@@ -222,7 +237,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests acr
 2. Mypy Static Typecheck: Checks the Android provisioner, shared helpers, installer, and maintenance integration.
 3. Android Contract Tests: Exercises Android target selection, Linux Btrfs-subvolume exclusion, both architecture configurations, boot-image extraction from directories and archives, sparse-image sizing, partition allocation arguments, rEFInd idempotence, and failure handling without touching block devices.
 
-The WSL2 modules are also covered by contract tests that verify rootfs mapping, WSL import arguments, VHDX formatting/detachment, and shared-disk mount lifecycle without invoking Windows or WSL.
+The WSL2 and WSA modules are also covered by contract tests that verify rootfs mapping, WSL import arguments, VHDX formatting/detachment, shared-disk lifecycle, dynamic VHDX/zstd packaging, manifest hashes, HTTP Range responses, and WSA-Next CLI calls without invoking Windows or WSL.
 
 ## Repository Structure
 
@@ -239,8 +254,12 @@ The WSL2 modules are also covered by contract tests that verify rootfs mapping, 
 ├── win11_vm.py                 # Dual-arch Windows 11 KVM guest provisioner & cross-distro VM registrar
 ├── wsl_multi_distro_installer.py # Windows-host WSL2 import, VHDX storage, and distro configuration
 ├── wsl_maint.py                # WSL2 export, mount, unmount, list, and removal commands
+├── wsa_vhdx_packager.py        # WSA-compatible dynamic VHDX/zstd packaging and manifest generation
+├── wsa_host_orchestrator.py    # Local Range server and WSA-Next.exe lifecycle bridge
 ├── tests/test_android_provisioner.py # Android contract and failure-path tests
 ├── tests/test_wsl.py           # WSL2 command and lifecycle contract tests
+├── tests/test_wsa_vhdx_packager.py # WSA packaging contract tests
+├── tests/test_wsa_host_orchestrator.py # WSA HTTP/CLI contract tests
 └── README.md                   # Architecture, usage & CI documentation
 ```
 
