@@ -14,10 +14,10 @@ import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NotRequired, TypedDict
 
 from android_provisioner import AndroidInstallRequest
 from multiboot_common import (
+    DISTROS,
     EXTREPO_PACKAGE,
     FLATHUB_REMOTE_NAME,
     FLATHUB_REMOTE_URL,
@@ -27,6 +27,7 @@ from multiboot_common import (
     SNAPD_PACKAGE,
     SNAPD_SOCKET,
     VIRTIO_WIN_URL,
+    DistroConfig,
     get_installer_arch_spec,
 )
 from multiboot_common import run_command as run
@@ -162,114 +163,6 @@ DEBIAN_ARMHF_COMPAT_PACKAGES = [
     "libfontconfig1:armhf",
     "libfreetype6:armhf",
 ]
-
-
-class DistroConfig(TypedDict):
-    id: str
-    name: str
-    type: str
-    desktop: str
-    initial_packages: NotRequired[list[str]]
-    software_center_packages: NotRequired[list[str]]
-    dm: str | None
-    dm_subvol: str | None
-    dm_mount: str | None
-    swap_gb: int
-
-
-DISTROS: dict[str, DistroConfig] = {
-    "1": {
-        "id": "fedora_kde",
-        "name": "Fedora KDE",
-        "type": "fedora",
-        "desktop": "@kde-desktop-environment",
-        "software_center_packages": ["plasma-discover", "plasma-discover-flatpak", "plasma-discover-snap"],
-        "dm": "sddm",
-        "dm_subvol": "@sddm",
-        "dm_mount": "/var/lib/sddm",
-        "swap_gb": 8,
-    },
-    "2": {
-        "id": "fedora_gnome",
-        "name": "Fedora GNOME",
-        "type": "fedora",
-        "desktop": "@workstation-product-environment",
-        "initial_packages": ["gparted"],
-        "software_center_packages": ["gnome-software"],
-        "dm": "gdm",
-        "dm_subvol": "@gdm",
-        "dm_mount": "/var/lib/gdm",
-        "swap_gb": 8,
-    },
-    "3": {
-        "id": "debian_gnome",
-        "name": "Debian GNOME",
-        "type": "debian",
-        "desktop": "task-gnome-desktop",
-        "initial_packages": ["gparted"],
-        "software_center_packages": [
-            "gnome-software",
-            "gnome-software-plugin-flatpak",
-            "gnome-software-plugin-snap",
-        ],
-        "dm": "gdm3",
-        "dm_subvol": "@gdm3",
-        "dm_mount": "/var/lib/gdm3",
-        "swap_gb": 8,
-    },
-    "4": {
-        "id": "debian_kde",
-        "name": "Debian KDE",
-        "type": "debian",
-        "desktop": "task-kde-desktop",
-        "software_center_packages": [
-            "plasma-discover",
-            "plasma-discover-backend-flatpak",
-            "plasma-discover-backend-snap",
-        ],
-        "dm": "sddm",
-        "dm_subvol": "@sddm",
-        "dm_mount": "/var/lib/sddm",
-        "swap_gb": 8,
-    },
-    "5": {
-        "id": "alpine_xfce",
-        "name": "Alpine XFCE",
-        "type": "alpine",
-        "desktop": "xfce4 xfce4-terminal lightdm lightdm-gtk-greeter",
-        "initial_packages": [
-            "dbus-openrc",
-            "elogind",
-            "elogind-openrc",
-            "lightdm-openrc",
-            "xorg-server",
-        ],
-        "dm": "lightdm",
-        "dm_subvol": None,
-        "dm_mount": None,
-        "swap_gb": 4,
-    },
-    "6": {
-        "id": "alpine_sway",
-        "name": "Alpine Sway",
-        "type": "alpine",
-        "desktop": "sway swaylock swayidle foot waybar wmenu seatd",
-        "dm": None,
-        "dm_subvol": None,
-        "dm_mount": None,
-        "swap_gb": 4,
-    },
-    "7": {
-        "id": "android_aosp",
-        "name": "Android (AOSP / LineageOS)",
-        "type": "android",
-        "desktop": "Android",
-        "dm": None,
-        "dm_subvol": None,
-        "dm_mount": None,
-        "swap_gb": 0,
-    },
-}
 
 
 def get_arch_spec() -> dict[str, str]:

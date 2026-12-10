@@ -15,6 +15,7 @@ cache/
 *.iso
 *.tar.gz
 *.tar.xz
+*.tar
 *.img
 *.qcow2
 

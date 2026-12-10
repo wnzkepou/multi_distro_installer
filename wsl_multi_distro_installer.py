@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Install multiple Linux distributions into WSL2 using isolated ext4 VHDX disks."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from multiboot_common import DISTROS, DistroConfig, get_installer_arch_spec
+
+
+@dataclass(frozen=True)
+class WslDiskSpec:
+    label: str
+    mount_name: str
+    size_gb: int
+    target: Path
+
+
+@dataclass(frozen=True)
+class WslLayout:
+    root: Path
+    distros: Path
+    shared: Path
+    projects: WslDiskSpec
+    containers: WslDiskSpec
+    libvirt: WslDiskSpec
+
+    @classmethod
+    def create(cls, root: Path) -> WslLayout:
+        distros = root / "distros"
+        shared = root / "shared"
+        return cls(
+            root=root,
+            distros=distros,
+            shared=shared,
+            projects=WslDiskSpec("shared_projects", "shared_projects", 64, shared / "projects.vhdx"),
+            containers=WslDiskSpec("shared_containers", "shared_containers", 64, shared / "containers.vhdx"),
+            libvirt=WslDiskSpec("shared_libvirt", "shared_libvirt", 128, shared / "libvirt.vhdx"),
+        )
+
+    @property
+    def shared_disks(self) -> tuple[WslDiskSpec, ...]:
+        return (self.projects, self.containers, self.libvirt)
+
+
+@dataclass(frozen=True)
+class WslInstallRequest:
+    distro: DistroConfig
+    rootfs: Path
+    username: str
+    password: str
+
+
+class CommandRunner:
+    def run(
+        self,
+        command: Sequence[str | os.PathLike[str]],
+        *,
+        input_text: str | None = None,
+        check: bool = True,
+        capture_output: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        print(f"[EXEC] {' '.join(map(str, command))}")
+        return subprocess.run(
+            command,
+            check=check,
+            text=True,
+            input=input_text,
+            capture_output=capture_output,
+        )
+
+
+class WslCommandRunner(CommandRunner):
+    def wsl(
+        self,
+        arguments: Sequence[str],
+        *,
+        input_text: str | None = None,
+        check: bool = True,
+        capture_output: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        return self.run(
+            ["wsl.exe", *arguments],
+            input_text=input_text,
+            check=check,
+            capture_output=capture_output,
+        )
+
+
+class WslStorageManager:
+    def __init__(self, runner: WslCommandRunner) -> None:
+        self.runner = runner
+
+    def create_vhdx(self, disk: WslDiskSpec, *, force: bool = False) -> bool:
+        disk.target.parent.mkdir(parents=True, exist_ok=True)
+        if disk.target.exists():
+            if not force:
+                return False
+            disk.target.unlink()
+
+        escaped_path = str(disk.target).replace("'", "''")
+        script = (
+            "$ErrorActionPreference = 'Stop'; "
+            f"New-VHD -Path '{escaped_path}' -SizeBytes {disk.size_gb * 1024**3} -Dynamic"
+        )
+        try:
+            self.runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script])
+        except subprocess.CalledProcessError:
+            try:
+                diskpart_script = disk.target.with_suffix(".diskpart")
+                diskpart_script.write_text(
+                    f'create vdisk file="{disk.target}" maximum={disk.size_gb * 1024} type=expandable\n',
+                    encoding="ascii",
+                )
+                self.runner.run(["diskpart.exe", "/s", str(diskpart_script)])
+            except (OSError, subprocess.CalledProcessError) as fallback_exc:
+                raise RuntimeError(
+                    f"Unable to create {disk.target} with New-VHD or diskpart; create it manually."
+                ) from fallback_exc
+            finally:
+                diskpart_script.unlink(missing_ok=True)
+        return True
+
+    def format_vhdx(self, disk: WslDiskSpec, helper_distro: str) -> None:
+        before = self._attached_disks(helper_distro)
+        self.runner.wsl(["--mount", str(disk.target), "--vhd", "--bare"])
+        try:
+            after = self._attached_disks(helper_distro)
+            new_disks = sorted(after - before)
+            if len(new_disks) != 1:
+                raise RuntimeError(
+                    f"Expected one newly attached disk for {disk.target}, found {len(new_disks)}: "
+                    f"{', '.join(new_disks) or 'none'}"
+                )
+            device = new_disks[0]
+            script = f"set -eu; mkfs.ext4 -F -L {disk.label} {device}; sync"
+            self.runner.wsl(
+                ["-d", helper_distro, "-u", "root", "--exec", "/bin/sh", "-c", script],
+            )
+        finally:
+            self.runner.wsl(["--unmount", str(disk.target)], check=False)
+
+    def mount_vhdx(self, disk: WslDiskSpec) -> None:
+        self.runner.wsl(["--mount", str(disk.target), "--vhd", "--name", disk.mount_name])
+
+    def unmount_vhdx(self, disk: WslDiskSpec) -> None:
+        self.runner.wsl(["--unmount", str(disk.target)], check=False)
+
+    def configure_startup(self, layout: WslLayout) -> None:
+        script_path = layout.root / "mount-shared-vhdx.ps1"
+        script_path.parent.mkdir(parents=True, exist_ok=True)
+        commands = [
+            f"wsl.exe --mount '{str(disk.target).replace(chr(39), chr(39) * 2)}' --vhd --name {disk.mount_name}"
+            for disk in layout.shared_disks
+        ]
+        script_path.write_text(
+            "$ErrorActionPreference = 'Stop'\n" + "\n".join(commands) + "\n",
+            encoding="utf-8",
+        )
+
+        escaped_script = str(script_path).replace("'", "''")
+        task_script = (
+            "$ErrorActionPreference = 'Stop'; "
+            "$action = New-ScheduledTaskAction -Execute 'powershell.exe' "
+            f"-Argument '-NoProfile -WindowStyle Hidden -File ''{escaped_script}'''; "
+            "$trigger = New-ScheduledTaskTrigger -AtLogOn; "
+            "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest; "
+            "Register-ScheduledTask -TaskName 'MultiDistroWSLSharedDisks' "
+            "-Action $action -Trigger $trigger -Principal $principal -Force"
+        )
+        self.runner.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", task_script])
+
+    def _attached_disks(self, distro: str) -> set[str]:
+        result = self.runner.wsl(
+            ["-d", distro, "-u", "root", "--exec", "/bin/sh", "-c", "lsblk -b -dnpo PATH,TYPE"],
+            capture_output=True,
+        )
+        return {
+            fields[0] for line in result.stdout.splitlines() if len(fields := line.split()) == 2 and fields[1] == "disk"
+        }
+
+
+class WslDistroManager:
+    def __init__(self, runner: WslCommandRunner) -> None:
+        self.runner = runner
+
+    def list_names(self) -> list[str]:
+        result = self.runner.wsl(["--list", "--quiet"], capture_output=True)
+        return [line.strip().rstrip("\r") for line in result.stdout.splitlines() if line.strip()]
+
+    def import_distro(self, distro: DistroConfig, rootfs: Path, install_dir: Path, *, force: bool = False) -> None:
+        name = distro["id"]
+        if name in self.list_names():
+            if not force:
+                raise RuntimeError(f"WSL distribution already exists: {name}")
+            self.unregister(name)
+        install_dir.mkdir(parents=True, exist_ok=True)
+        self.runner.wsl(["--import", name, str(install_dir), str(rootfs), "--version", "2"])
+
+    def unregister(self, name: str) -> None:
+        self.runner.wsl(["--unregister", name])
+
+    def export_distro(self, name: str, archive: Path) -> None:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        self.runner.wsl(["--export", name, str(archive)])
+
+    def configure(self, request: WslInstallRequest) -> None:
+        name = request.distro["id"]
+        self._create_user(name, request)
+        self._write_wsl_conf(name, request)
+        self._configure_shared_mounts(name, request.username)
+
+    def _create_user(self, name: str, request: WslInstallRequest) -> None:
+        if request.distro["type"] == "alpine":
+            script = (
+                "set -eu; "
+                f"if ! id {request.username} >/dev/null 2>&1; then "
+                f"addgroup -g 1000 {request.username}; "
+                f"adduser -D -u 1000 -G {request.username} -s /bin/bash {request.username}; "
+                "fi; "
+                "chpasswd"
+            )
+        else:
+            script = (
+                "set -eu; "
+                f"if ! id {request.username} >/dev/null 2>&1; then "
+                f"groupadd -g 1000 {request.username}; "
+                f"useradd -m -u 1000 -g 1000 -s /bin/bash {request.username}; "
+                "fi; "
+                "chpasswd"
+            )
+        self.runner.wsl(
+            ["-d", name, "-u", "root", "--exec", "/bin/sh", "-c", script],
+            input_text=f"{request.username}:{request.password}\n",
+        )
+
+    def _write_wsl_conf(self, name: str, request: WslInstallRequest) -> None:
+        systemd = request.distro["type"] != "alpine"
+        boot = "systemd=true" if systemd else 'command="rc-service dbus start; rc-service etckeeper start"'
+        config = (
+            "[boot]\n"
+            f"{boot}\n"
+            "[automount]\n"
+            "enabled=true\n"
+            'options="metadata,umask=22,fmask=11"\n'
+            "[user]\n"
+            f"default={request.username}\n"
+        )
+        self.runner.wsl(
+            ["-d", name, "-u", "root", "--exec", "/bin/sh", "-c", "cat > /etc/wsl.conf"],
+            input_text=config,
+        )
+
+    def _configure_shared_mounts(self, name: str, username: str) -> None:
+        script = (
+            "set -eu; "
+            "mkdir -p /srv/projects /var/lib/containers /var/lib/libvirt/images; "
+            "chown 1000:1000 /srv/projects /var/lib/containers /var/lib/libvirt/images; "
+            "for entry in "
+            "'/mnt/wsl/shared_projects /srv/projects none bind,defaults 0 0' "
+            "'/mnt/wsl/shared_containers /var/lib/containers none bind,defaults 0 0' "
+            "'/mnt/wsl/shared_libvirt /var/lib/libvirt/images none bind,defaults 0 0'; do "
+            'grep -qxF "$entry" /etc/fstab || printf \'%s\\n\' "$entry" >> /etc/fstab; '
+            "done; "
+            "mountpoint -q /srv/projects || mount /srv/projects; "
+            "mountpoint -q /var/lib/containers || mount /var/lib/containers; "
+            "mountpoint -q /var/lib/libvirt/images || mount /var/lib/libvirt/images; "
+            f"su -s /bin/sh {username} -c 'ln -sfn /srv/projects \"$HOME/Projects\"'"
+        )
+        self.runner.wsl(["-d", name, "-u", "root", "--exec", "/bin/sh", "-c", script])
+
+
+class WslInstaller:
+    def __init__(
+        self,
+        layout: WslLayout,
+        storage: WslStorageManager,
+        distros: WslDistroManager,
+    ) -> None:
+        self.layout = layout
+        self.storage = storage
+        self.distros = distros
+
+    def install(self, requests: Sequence[WslInstallRequest], *, force: bool = False) -> None:
+        created = [disk for disk in self.layout.shared_disks if self.storage.create_vhdx(disk, force=force)]
+        helper_distro = self._helper_distro() if created else None
+        for disk in created:
+            if helper_distro is None:
+                raise AssertionError("helper distro is required for newly created disks")
+            self.storage.format_vhdx(disk, helper_distro)
+
+        try:
+            for disk in self.layout.shared_disks:
+                self.storage.mount_vhdx(disk)
+            for request in requests:
+                install_dir = self.layout.distros / request.distro["id"]
+                self.distros.import_distro(request.distro, request.rootfs, install_dir, force=force)
+                self.distros.configure(request)
+        finally:
+            for disk in reversed(self.layout.shared_disks):
+                self.storage.unmount_vhdx(disk)
+        self.storage.configure_startup(self.layout)
+
+    def _helper_distro(self) -> str:
+        names = self.distros.list_names()
+        if not names:
+            raise RuntimeError("A helper WSL distribution is required to format shared ext4 VHDX disks.")
+        return names[0]
+
+
+def parse_rootfs_map(values: Sequence[str]) -> dict[str, Path]:
+    result: dict[str, Path] = {}
+    wsl_distro_ids = {distro["id"] for distro in DISTROS.values() if distro["type"] != "android"}
+    for value in values:
+        if "=" not in value:
+            raise ValueError(f"Invalid --rootfs value {value!r}; expected <distro-id>=<path>")
+        distro_id, path_text = value.split("=", maxsplit=1)
+        if distro_id not in wsl_distro_ids:
+            raise ValueError(f"Unsupported distro id: {distro_id}")
+        path = Path(path_text).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"Rootfs archive does not exist: {path}")
+        result[distro_id] = path
+    return result
+
+
+def select_distro_ids(values: Sequence[str]) -> list[str]:
+    if values:
+        selected = list(values)
+    else:
+        print("Available WSL distributions:")
+        for key, distro in DISTROS.items():
+            if distro["type"] != "android":
+                print(f"  [{key}] {distro['name']} ({distro['id']})")
+        choices = input("Enter comma-separated system numbers: ").strip().split(",")
+        selected = [DISTROS[choice.strip()]["id"] for choice in choices if choice.strip() in DISTROS]
+
+    wsl_distro_ids = {distro["id"] for distro in DISTROS.values() if distro["type"] != "android"}
+    invalid = [distro_id for distro_id in selected if distro_id not in wsl_distro_ids]
+    if invalid:
+        raise ValueError(f"Unsupported distro ids: {', '.join(invalid)}")
+    if not selected:
+        raise ValueError("No WSL distributions selected.")
+    return selected
+
+
+def prompt_credentials(username: str | None) -> tuple[str, str]:
+    username = username or input("Enter initial username (lowercase): ").strip()
+    if not username or username == "root" or not username.isalnum() or not username.islower():
+        raise ValueError("Username must be lowercase alphanumeric and cannot be 'root'.")
+    while True:
+        password = getpass.getpass(f"Enter password for '{username}': ")
+        confirmation = getpass.getpass("Confirm password: ")
+        if password and password == confirmation:
+            return username, password
+        print("Passwords did not match or were empty.")
+
+
+def build_requests(
+    distro_ids: Sequence[str],
+    rootfs_by_id: dict[str, Path],
+    username: str,
+    password: str,
+) -> list[WslInstallRequest]:
+    wsl_distro_ids = {distro["id"] for distro in DISTROS.values() if distro["type"] != "android"}
+    invalid = [distro_id for distro_id in distro_ids if distro_id not in wsl_distro_ids]
+    if invalid:
+        raise ValueError(f"Unsupported WSL distro ids: {', '.join(invalid)}")
+    missing = [distro_id for distro_id in distro_ids if distro_id not in rootfs_by_id]
+    if missing:
+        raise ValueError(f"Missing rootfs archives for: {', '.join(missing)}")
+    distro_by_id = {distro["id"]: distro for distro in DISTROS.values()}
+    return [
+        WslInstallRequest(
+            distro=distro_by_id[distro_id],
+            rootfs=rootfs_by_id[distro_id],
+            username=username,
+            password=password,
+        )
+        for distro_id in distro_ids
+    ]
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(os.environ.get("USERPROFILE", ".")) / "WSL")
+    parser.add_argument("--distro", action="append", default=[], help="Distro id; repeat for multiple distributions")
+    parser.add_argument(
+        "--rootfs",
+        action="append",
+        default=[],
+        metavar="DISTRO_ID=PATH",
+        help="Local rootfs tar for a selected distro; repeat for each distro",
+    )
+    parser.add_argument("--username")
+    parser.add_argument("--force", action="store_true", help="Replace existing VHDX files and WSL distributions")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    if platform.system().lower() != "windows":
+        raise RuntimeError("wsl_multi_distro_installer.py must run on Windows.")
+    if shutil.which("wsl.exe") is None:
+        raise RuntimeError("wsl.exe is not available; enable WSL2 and install a helper distribution.")
+
+    distro_ids = select_distro_ids(args.distro)
+    rootfs_by_id = parse_rootfs_map(args.rootfs)
+    username, password = prompt_credentials(args.username)
+    requests = build_requests(distro_ids, rootfs_by_id, username, password)
+    arch = get_installer_arch_spec()["family"]
+    print(f"Installing WSL2 distributions for {arch}: {', '.join(distro_ids)}")
+
+    layout = WslLayout.create(args.root.expanduser().resolve())
+    runner = WslCommandRunner()
+    installer = WslInstaller(layout, WslStorageManager(runner), WslDistroManager(runner))
+    installer.install(requests, force=args.force)
+    print("WSL2 installation complete.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (FileNotFoundError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Error: {exc}")

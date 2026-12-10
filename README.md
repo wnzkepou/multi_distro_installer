@@ -33,6 +33,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Alpine Kernel Updates: Installs `kernel-hooks` and signs updated LTS kernels with the enrolled MOK; the maintenance helper can repair an unsigned kernel after `setup-alpine`.
 - Android as an install target: Select Android alongside Fedora, Debian, and Alpine during fresh installation. Supply a compatible LineageOS/AOSP image directory, fastboot ZIP, OTA ZIP, or tar archive before the target disk is changed. Android uses dedicated GPT partitions carved from the Btrfs pool (not a Linux subvolume); its architecture-matched UEFI-stub kernel is MOK-signed and added to rEFInd. Android can also be added, reinstalled, or wiped from maintenance. This direct EFI-kernel boot path does not provide U-Boot-managed A/B slot switching.
 - Cross-Distro Windows 11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
+- WSL2 Multi-Distro Storage (`wsl_multi_distro_installer.py`): Imports Fedora, Debian, and Alpine rootfs archives into separate ext4 VHDX instances, creates shared projects/containers/libvirt VHDX disks, and configures WSL startup, bind mounts, and a UID/GID 1000 user. It does not use bare-metal GPT, rEFInd, MOK, Btrfs, or kernel-signing components.
 
 ## Supported Target Operating Systems (arm64 & amd64)
 
@@ -121,6 +122,22 @@ sudo ./multi_distro_installer.py
 4. Downloads: Linux distro downloads reuse cached files and fetch missing files automatically.
 5. Initial User: For Linux installations, enforces `UID 1000` / `GID 1000` and sets initial user, root, and MOK enrollment passwords. Android-only installs prompt for the MOK enrollment password; Android's first-run wizard handles its user setup.
 
+### 2. WSL2 Multi-Distro Installation
+
+Run from an elevated Windows PowerShell or terminal with WSL2 and Hyper-V PowerShell tools enabled:
+
+```powershell
+python .\wsl_multi_distro_installer.py `
+  --root D:\WSL `
+  --distro fedora_kde `
+  --distro debian_gnome `
+  --rootfs fedora_kde=D:\rootfs\fedora.tar `
+  --rootfs debian_gnome=D:\rootfs\debian.tar `
+  --username dev
+```
+
+Each selected distribution is imported from a local rootfs tar into its own ext4 VHDX. Shared projects, containers, and libvirt disks are created as dynamically expanding VHDX files and bind-mounted at `/srv/projects`, `/var/lib/containers`, and `/var/lib/libvirt/images`. The installer requires a helper WSL distribution to format newly created disks and registers a highest-privilege logon task to reattach shared disks after WSL shutdown. Use `wsl_maint.py list`, `export`, `mount`, `unmount`, and `remove` for ongoing management.
+
 ### Zsh, Zinit & Starship
 
 Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the initial user's login shell to Zsh. Git's global `init.defaultBranch` is set to `main` for both root and the initial user. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
@@ -205,6 +222,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests acr
 2. Mypy Static Typecheck: Checks the Android provisioner, shared helpers, installer, and maintenance integration.
 3. Android Contract Tests: Exercises Android target selection, Linux Btrfs-subvolume exclusion, both architecture configurations, boot-image extraction from directories and archives, sparse-image sizing, partition allocation arguments, rEFInd idempotence, and failure handling without touching block devices.
 
+The WSL2 modules are also covered by contract tests that verify rootfs mapping, WSL import arguments, VHDX formatting/detachment, and shared-disk mount lifecycle without invoking Windows or WSL.
+
 ## Repository Structure
 
 ```text
@@ -218,7 +237,10 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests acr
 ├── multiboot_maint.py          # Interactive pool inspector, Snapper rollback, rEFInd sync & single-OS add
 ├── multiboot_distrobox.sh      # Cross-OS Distrobox launcher
 ├── win11_vm.py                 # Dual-arch Windows 11 KVM guest provisioner & cross-distro VM registrar
+├── wsl_multi_distro_installer.py # Windows-host WSL2 import, VHDX storage, and distro configuration
+├── wsl_maint.py                # WSL2 export, mount, unmount, list, and removal commands
 ├── tests/test_android_provisioner.py # Android contract and failure-path tests
+├── tests/test_wsl.py           # WSL2 command and lifecycle contract tests
 └── README.md                   # Architecture, usage & CI documentation
 ```
 
