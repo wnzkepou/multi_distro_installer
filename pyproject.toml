@@ -4,8 +4,18 @@ version = "0.1.0"
 description = "Dual-architecture (arm64 & amd64) multi-distro Btrfs installer, Secure Boot, and Windows 11 KVM provisioner"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 dependencies = []
+
+[project.scripts]
+multiboot-gui = "gui.app:main"
+
+[project.optional-dependencies]
+gui = ["PyQt6>=6.6"]
+
+[tool.setuptools]
+packages = ["gui", "gui.views"]
+py-modules = ["multiboot_common"]
 
 [tool.ruff]
 target-version = "py311"
@@ -41,6 +51,7 @@ files = [
     "wsl_maint.py",
     "wsa_vhdx_packager.py",
     "wsa_host_orchestrator.py",
+    "gui",
     "win11_vm.py",
 ]
 ignore_missing_imports = true

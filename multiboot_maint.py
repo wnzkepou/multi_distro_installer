@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import getpass
 import os
 import re
@@ -345,22 +346,29 @@ def _ensure_android_mok_enrollment(mok: dict[str, Path]) -> bool:
     return True
 
 
-def prepare_android_installation() -> AndroidInstallRequest | None:
-    source_text = input("Path to Android image directory, fastboot ZIP, OTA ZIP, or tar archive: ").strip()
-    source_path = Path(source_text).expanduser()
+def prepare_android_installation(
+    source_path: Path | None = None,
+    userdata_mib: int | None = None,
+) -> AndroidInstallRequest | None:
+    if source_path is None:
+        source_text = input("Path to Android image directory, fastboot ZIP, OTA ZIP, or tar archive: ").strip()
+        source_path = Path(source_text).expanduser()
     if not source_path.exists():
         print(f"Android source does not exist: {source_path}")
         return None
 
-    while True:
-        data_text = input(f"Userdata size in MiB (minimum {ANDROID_MIN_DATA_MIB}, default 32768): ").strip()
-        if not data_text:
-            userdata_mib = 32768
-            break
-        if data_text.isdigit() and int(data_text) >= ANDROID_MIN_DATA_MIB:
-            userdata_mib = int(data_text)
-            break
-        print(f"Enter a whole number of MiB, at least {ANDROID_MIN_DATA_MIB}.")
+    if userdata_mib is None:
+        while True:
+            data_text = input(f"Userdata size in MiB (minimum {ANDROID_MIN_DATA_MIB}, default 32768): ").strip()
+            if not data_text:
+                userdata_mib = 32768
+                break
+            if data_text.isdigit() and int(data_text) >= ANDROID_MIN_DATA_MIB:
+                userdata_mib = int(data_text)
+                break
+            print(f"Enter a whole number of MiB, at least {ANDROID_MIN_DATA_MIB}.")
+    if userdata_mib < ANDROID_MIN_DATA_MIB:
+        raise ValueError(f"Android userdata must be at least {ANDROID_MIN_DATA_MIB} MiB")
 
     arch = installer.get_arch_spec()["family"]
     installer.prepare_installer_cache()
@@ -877,7 +885,11 @@ def main():
 
     p_efi, p_boot, p_btrfs = find_partitions()
     try:
+        args = parse_args()
         mount_pool(p_btrfs)
+        if args.action:
+            run_maintenance_action(args.action, p_efi, p_boot, p_btrfs)
+            return
         while True:
             print("\n=== Multi-Distro Btrfs Rollback & Maintenance Helper ===")
             print("  [1] Inspect Btrfs pool & Snapper snapshots")
@@ -899,44 +911,44 @@ def main():
             print("  [17] Exit")
 
             choice = input("Select action: ").strip()
-            if choice == "1":
-                inspect_layout()
-            elif choice == "2":
-                rollback_os()
-            elif choice == "3":
-                wipe_single_os(p_efi, p_btrfs)
-            elif choice == "4":
-                sync_refind_kernels(p_efi, p_boot, p_btrfs)
-            elif choice == "5":
-                add_or_reinstall_single_os(p_efi, p_boot, p_btrfs)
-            elif choice == "6":
-                enable_alpine_community_repositories()
-            elif choice == "7":
-                install_snapd_for_fedora_debian()
-            elif choice == "8":
-                install_desktop_store_integrations()
-            elif choice == "9":
-                install_firefox_from_extrepo_for_debian()
-            elif choice == "10":
-                configure_europe_ntp()
-            elif choice == "11":
-                configure_x86_multiarch()
-            elif choice == "12":
-                verify_box64_binfmt()
-            elif choice == "13":
-                enable_firefox_h264()
-            elif choice == "14":
-                setup_distrobox_for_installed_os(p_btrfs)
-            elif choice == "15":
-                install_or_reinstall_android(p_efi, p_btrfs)
-            elif choice == "16":
-                wipe_android(p_efi, p_btrfs)
-            elif choice == "17":
+            if choice == "17":
                 break
-            else:
+            if not run_maintenance_action(choice, p_efi, p_boot, p_btrfs):
                 print("Invalid choice.")
     finally:
         unmount_all()
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Manage an existing multi-distro installation")
+    parser.add_argument("--action", choices=[str(number) for number in range(1, 17)])
+    return parser.parse_args()
+
+
+def run_maintenance_action(choice: str, p_efi: str, p_boot: str, p_btrfs: str) -> bool:
+    actions = {
+        "1": inspect_layout,
+        "2": rollback_os,
+        "3": lambda: wipe_single_os(p_efi, p_btrfs),
+        "4": lambda: sync_refind_kernels(p_efi, p_boot, p_btrfs),
+        "5": lambda: add_or_reinstall_single_os(p_efi, p_boot, p_btrfs),
+        "6": enable_alpine_community_repositories,
+        "7": install_snapd_for_fedora_debian,
+        "8": install_desktop_store_integrations,
+        "9": install_firefox_from_extrepo_for_debian,
+        "10": configure_europe_ntp,
+        "11": configure_x86_multiarch,
+        "12": verify_box64_binfmt,
+        "13": enable_firefox_h264,
+        "14": lambda: setup_distrobox_for_installed_os(p_btrfs),
+        "15": lambda: install_or_reinstall_android(p_efi, p_btrfs),
+        "16": lambda: wipe_android(p_efi, p_btrfs),
+    }
+    action = actions.get(choice)
+    if action is None:
+        return False
+    action()
+    return True
 
 
 if __name__ == "__main__":

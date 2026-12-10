@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <vendor>wnzkepou/multi_distro_installer</vendor>
+  <vendor_url>https://github.com/wnzkepou/multi_distro_installer</vendor_url>
+  <action id="com.github.wnzkepou.multidistro.install">
+    <description>Run the multi-distro installer</description>
+    <message>Authentication is required to modify disks and install operating systems</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

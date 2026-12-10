@@ -35,6 +35,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Cross-Distro Windows 11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
 - WSL2 Multi-Distro Storage (`wsl_multi_distro_installer.py`): Imports Fedora, Debian, and Alpine rootfs archives into separate ext4 VHDX instances, creates shared projects/containers/libvirt VHDX disks, and configures WSL startup, bind mounts, and a UID/GID 1000 user. It does not use bare-metal GPT, rEFInd, MOK, Btrfs, or kernel-signing components.
 - WSA-Next Android sibling (`wsa_vhdx_packager.py` / `wsa_host_orchestrator.py`): Packages WSA-compatible AOSP partitions into cached dynamic VHDX files and zstd streams, serves them over localhost with HTTP Range support, and delegates installation/lifecycle operations to a self-built WSA-Next.exe. Android is intentionally not imported as a Linux WSL distribution.
+- PyQt6 desktop GUI (`gui/`): Provides an OS-aware fresh installer, maintenance shortcuts, Windows 11 KVM controls, and WSL/WSA controls. It runs privileged backend scripts through `pkexec` on Linux, streams logs/progress, and writes temporary 0600 JSON specifications that the backend deletes after loading.
 
 ## Supported Target Operating Systems (arm64 & amd64)
 
@@ -153,6 +154,17 @@ python .\wsl_multi_distro_installer.py `
   --username dev
 ```
 
+### 3. Desktop GUI
+
+Install the optional interface and launch it from the repository root:
+
+```bash
+python -m pip install ".[gui]"
+python -m gui.app
+```
+
+The GUI uses `pkexec` for privileged Linux actions and an OS-aware navigation set: fresh install/maintenance/KVM on Linux, and WSL/WSA on Windows.
+
 ### Zsh, Zinit & Starship
 
 Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the initial user's login shell to Zsh. Git's global `init.defaultBranch` is set to `main` for both root and the initial user. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
@@ -190,7 +202,7 @@ Log out and back in for the macOS login-shell change to take effect.
 3. Select `Enroll MOK` → `Continue` → `Yes`, enter your password, and reboot.
 4. rEFInd will boot under full UEFI Secure Boot with menu entries for all installed systems.
 
-### 3. Maintenance, Snapper Rollbacks & Single-OS Management
+### 4. Maintenance, Snapper Rollbacks & Single-OS Management
 
 Run `multiboot_maint.py` from any booted distro or from a Live USB:
 
@@ -215,7 +227,7 @@ sudo ./multiboot_maint.py
 15. Install / Reinstall Android: Select a directory containing `boot.img` and `super.img` (optionally under `IMAGES/`), a fastboot ZIP, OTA ZIP, or tar archive; choose userdata size and confirm replacement if Android partitions already exist. Android provisioning requires `mkfs.f2fs`, `mkfs.ext4`, `sgdisk`, `btrfs`, `partprobe`, `udevadm`, `lsblk`, `blockdev`, `dd`, `sbsign`, `sbverify`, `mokutil`, `openssl`, `mount`, and `umount`; sources containing `payload.bin` also require `lpmake`, while sparse `super.img` files require `simg2img`.
 16. Wipe Android: Removes Android GPT partitions and expands `MULTIBOOT_POOL` to reclaim the space.
 
-### 4. Windows 11 KVM Guest Provisioning (arm64 & amd64)
+### 5. Windows 11 KVM Guest Provisioning (arm64 & amd64)
 
 Create a Windows 11 VM stored inside `shared/@libvirt` (`/var/lib/libvirt/images`):
 
@@ -256,6 +268,8 @@ The WSL2 and WSA modules are also covered by contract tests that verify rootfs m
 ├── wsl_maint.py                # WSL2 export, mount, unmount, list, and removal commands
 ├── wsa_vhdx_packager.py        # WSA-compatible dynamic VHDX/zstd packaging and manifest generation
 ├── wsa_host_orchestrator.py    # Local Range server and WSA-Next.exe lifecycle bridge
+├── gui/                        # Optional PyQt6 desktop interface
+├── polkit/                     # Polkit authentication policy template
 ├── tests/test_android_provisioner.py # Android contract and failure-path tests
 ├── tests/test_wsl.py           # WSL2 command and lifecycle contract tests
 ├── tests/test_wsa_vhdx_packager.py # WSA packaging contract tests

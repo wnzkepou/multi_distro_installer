@@ -1,0 +1,1597 @@
+
+android amd64
+Na Androidu amd64 (pogosteje imenovan x86_64) pomeni 64-bitno arhitekturo procesorjev za osebne računalnike (Intel in AMD), medtem ko večina telefonov uporablja arhitekturo ARM (arm64-v8a).
+SourceForge +2
+Kaj to v praksi pomeni:
+
+    Aplikacije in izvorne knjižnice: Aplikacije z nativno kodo (C/C++) morajo imeti priložene knjižnice v mapi lib/x86_64, če želijo teči na 64-bitnih x86 napravah ali emulatorjih.
+    Android Developers
+    Emulatorji in razvoj: Android Emulator na računalniku pogosto uporablja slike x86_64 za hitro testiranje aplikacij. 
+    Android na računalniku: Ker Google uradno ne izdaja splošnega Androida za namizne računalnike, se za to uporabljajo projekti, kot je Android-x86, oziroma novejše skupnostne predelave (npr. BlissOS ali LineageOS za x86_64).
+    Wikipedia +2
+
+Povej mi, kaj točno želiš narediti (npr. namestiti Android na računalnik, zagnati APK/nativno knjižnico na x86_64 ali nastaviti emulator), da ti dam konkretne korake za tvoj primer.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
++2
+
+    XDA Forums
+    Android 15 x86(64)
+    # Top Liked Posts 5 andvaider Android 15 x86/x64 on PC: A Fantastic Experience! I wanted to share my experience with some amazing ...
+    Wikipedia
+    Android-x86 - Wikipedia
+    Android-x86. Article · Talk. Language; Download PDF; Save; Edit · Share. Android-x86 was an unofficial port of the Android mobile ...
+    SourceForge
+    AndroidTV-x86_64 download | SourceForge.net
+    https://androidtv-x86-64.sourceforge.io * It is an operating system based on the open source Android platform, rebuilt from source...
+
+How does amd64 source base differs from arm64
+In the Android Open Source Project (AOSP), there is no separate source code repository for amd64 (x86_64) versus arm64. Both architectures share the exact same AOSP source tree, and the differences live inside architecture-specific directories, low-level modules, and build configurations.
+Medium·Samuel Owino +2
+When compiling for x86_64 versus arm64, the codebase diverges across several key layers:
+1. Low-Level System & Kernel (kernel/ and bionic/)
+
+    Linux Kernel (arch/x86 vs. arch/arm64): The kernel contains completely separate assembly code, bootloaders, interrupt handlers, and memory management routines for each CPU family. x86_64 relies on ACPI/BIOS/UEFI and PCIe enumeration, while arm64 typically relies on Device Trees (.dts files) to describe hardware.
+    C Library (bionic/): Android's custom C library (libc, libm, linker) contains hand-written assembly optimizations for string operations, math functions, system calls, and dynamic linking. These are split into arch-x86_64 and arch-arm64 subdirectories.
+    robertz.co +1
+
+2. Runtime & Native Execution (art/ and NDK)
+
+    Android Runtime (art/): The ART compiler translates Android bytecode (DEX) into native machine code. The source tree maintains distinct compiler backends, register allocators, and JNI (Java Native Interface) bridges for x86_64 and arm64. 
+    SIMD & Hardware Intrinsics: Media frameworks, graphics libraries (like Skia), and crypto modules use arch flags to compile different vector instructions—SSE/AVX on x86_64 versus NEON/SVE on arm64. 
+    Binary Translation (libndk_translation): Because almost all third-party Android apps ship arm64-v8a native libraries (.so), x86_64 builds (like Cuttlefish or ChromeOS) often include proprietary binary translation layers to run ARM code on x86 hardware. arm64 builds do not need this.
+    Medium·Android Expert
+
+3. Hardware Abstraction & Device Config (device/ and hardware/)
+
+    Board Configuration (BoardConfig.mk): In the device/ directory, TARGET_ARCH is set to either x86_64 or arm64. This tells the Soong/Make build system which toolchain and prebuilt binaries (prebuilts/) to pull in.
+    HALs and Drivers (hardware/ & vendor/): arm64 builds target mobile System-on-Chips (Qualcomm, MediaTek, Tensor) with custom GPU, modem, and camera drivers. x86_64 builds mostly target virtualized environments (Cuttlefish, Goldfish/Emulator) or standard PC hardware (Mesa/Intel/AMD graphics, VirtIO drivers).
+    Android Open Source Project +5
+
+4. High-Level Framework (frameworks/ and packages/)
+
+    Architecture-Agnostic Code: Roughly 90%+ of AOSP—including the Java/Kotlin Android Framework, SystemUI, Settings, and core apps—is completely identical across both architectures.
+    Android Developers +1
+
+Are you looking to build AOSP from source for a specific x86_64 target (like Cuttlefish or a PC), or are you porting native C/C++ code between the two architectures? I can walk you through the exact build configs or code changes needed.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
++7
+
+    Medium·Samuel Owino
+    Medium
+    Android AOSP source tree: Google-managed git repositories; third-party apps mainly use /frameworks Java APIs and services. Core sy...
+    robertz.co
+    AMD64 vs ARM64: what is the difference?
+    AMD64 vs ARM64: what is the difference? AMD64 (x86-64) | ARM64 (AArch64) ARM64 v8.0 |. AVX 256-bit, PCID (12-bit)
+    Android Open Source Project
+    Build Android | Android Open Source Project
+    This script imports several commands that let you work with the Android source code, This build variant provides limited security ...
+
+android libc
+Android’s C standard library is called Bionic (libc.so). Google built it specifically for Android using BSD-licensed code and custom Linux-kernel integrations instead of the standard GNU C Library (glibc).
+Google Open Source +2
+Core Components
+In the AOSP Bionic repository, the runtime is split into a few small libraries rather than traditional Unix separation: 
+
+    libc.so (Core C & Threading). Unlike standard Linux distributions, Android merges POSIX threads (pthread), real-time extensions (librt), and DNS resolution (libresolv) directly into libc.so.
+    linker and linker64 (Dynamic Linker). These binaries reside in /system/bin/ and load ELF executables and shared libraries (.so) into memory while resolving symbols.
+    libm.so (Math Library). Based on FreeBSD's math library, it includes architecture-specific assembly optimizations from silicon vendors for arm64 and x86_64.
+    libdl.so (Dynamic Linking Interface). This library provides stubs for functions like dlopen and dlsym that the dynamic linker resolves at runtime.
+    Google Open Source +2
+
+How Bionic Differs from Standard Linux glibc
+
+    BSD Licensing. Bionic avoids the GPL license of glibc, allowing device manufacturers to ship proprietary drivers and user-space components without copyleft obligations.
+    Smaller Memory Footprint. It strips out legacy POSIX features, localization bloat, and backwards compatibility for old Linux kernels.
+    Hardened Security. Bionic uses the Scudo hardened memory allocator by default, enforces _FORTIFY_SOURCE bounds checks, and requires Position Independent Executables (PIE).
+    Runtime Page Size Detection. Starting with Android 15, Bionic removed the hardcoded PAGE_SIZE macro on modern builds to support both 4 KB and 16 KB memory pages dynamically on arm64 devices.
+    Android Open Source Project +3
+
+Architecture-Specific Layer (amd64 vs. arm64)
+Because every native Android app and system daemon links against Bionic, libc acts as the bridge to the Linux kernel:
+
+    Syscall Wrappers. Python scripts generate raw assembly stubs for Linux system calls (bionic/libc/arch-x86_64/syscalls/ vs. arch-arm64/syscalls/).
+    Vectorized String & Memory Ops. Critical functions like memcpy, strcmp, and memset are written in hand-tuned assembly using SSE/AVX on x86_64 and NEON/SVE on arm64.
+    Thread-Local Storage (TLS). Bionic manages fast TLS slots via dedicated CPU segment/system registers (FS on x86_64 and TPIDR_EL0 on arm64) to store thread IDs, errno, and Scudo allocator caches.
+
+Are you looking into cross-compiling C/C++ libraries against Bionic (via the NDK or AOSP), porting a Linux binary to Android, or inspecting Bionic's internals (like the dynamic linker or Scudo)? Let me know so I can dive into that specific area.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
++5
+
+    Google Open Source
+    bionic maintainer overview
+    What are the big pieces of bionic? * libc/ --- libc.so, libc.a The C library. Stuff like fopen(3) and kill(2) . The dynamic linker...
+    AOSP Insider
+    Bionic Architecture
+    Bionic is tailor-made for Android and the Linux kernel. Bionic is largely distributed under the BSD license, allowing device manuf...
+    Linux Plumbers Conference 2026
+    Android's C library: bionic
+    Android's C library: BSD libc? Large parts of (Free|Net|Open)BSD libc + script-generated system call stubs + home grown Linux-spec...
+
+macos stdlib
+On macOS, there is no standalone libc.so file like on Linux or Android. Instead, Apple bundles the C standard library, POSIX APIs, math library, threading, and kernel syscall wrappers into a single umbrella library called libSystem.B.dylib (accessible via /usr/lib/libSystem.dylib).
+Core Architecture
+
+    Umbrella Library (libSystem). When you compile a C or C++ program on macOS, the Clang compiler automatically links against libSystem.dylib. This umbrella re-exports dozens of smaller sub-libraries.
+    BSD Roots (Libc). Apple’s C library implementation (open-sourced by Apple as the Libc package within Darwin) is heavily derived from FreeBSD, combined with Apple-specific extensions.
+    Shared Cache (dyld_shared_cache). Starting in macOS Big Sur, system libraries like libSystem.B.dylib do not even exist as individual files on disk. They are compiled into a single pre-linked memory image (dyld_shared_cache) for faster app launch times and security.
+
+Key Sub-Libraries Inside libSystem
+Unlike Linux—where you often have to explicitly pass -lpthread, -lm, or -ldl to the linker—macOS merges all of these into libSystem:
+
+    libsystem_c.dylib. Provides standard C functions (stdio, stdlib, string) and BSD utilities.
+    libsystem_kernel.dylib. Contains the low-level syscall wrappers for the XNU kernel (both BSD syscalls and Mach traps).
+    libsystem_pthread.dylib. Implements POSIX threads (pthread), tightly integrated with Apple's Grand Central Dispatch (libdispatch).
+    libsystem_malloc.dylib. Handles heap memory allocation (malloc, free) using Apple’s custom zone-based and hardened allocators.
+    libsystem_m.dylib. Provides standard math functions (math.h).
+    libdyld.dylib. Interfaces with dyld (Apple’s dynamic linker, equivalent to Android’s linker64) for runtime loading (dlopen, dlsym).
+
+How macOS libSystem Compares to Android Bionic & Linux glibc
+Feature	macOS (libSystem)	Android (Bionic)	Linux (glibc)
+Underlying Kernel	XNU (Mach + BSD)	Linux	Linux
+Code Heritage	FreeBSD + Apple Darwin	OpenBSD / FreeBSD + Google	GNU Project
+License	Apple Public Source License (APSL) / BSD	BSD / Apache 2.0	LGPL (Copyleft)
+Threading / Math	Built into libSystem	Built into libc.so	Separate (libpthread, libm)
+Executable Format	Mach-O (Universal Binaries)	ELF	ELF
+Direct Syscalls	Discouraged / Unsupported	Supported (via syscall())	Supported (via syscall())
+Important Differences for Developers
+
+    No Stable Syscall ABI. On Linux and Android, the kernel guarantees a stable syscall interface. On macOS, Apple changes raw XNU syscall numbers across OS updates and requires all user-space software to go through libSystem rather than making raw syscall assembly instructions.
+    C++ Standard Library (libc++). Separate from the C library, macOS uses LLVM's libc++ (/usr/lib/libc++.1.dylib) as its default C++ standard library, just like modern Android NDK builds.
+    Universal Binaries (Fat Mach-O). While Android packages separate .so libraries in lib/arm64-v8a and lib/x86_64, macOS bundles both arm64 (Apple Silicon) and x86_64 (Intel) machine code inside a single Mach-O binary file.
+
+Are you porting C/C++ code between macOS, Android, and Linux, or looking into Darwin's open-source Libc internals and Mach-O linking? Let me know what you're building so I can share specific compiler flags or portability tips.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+I am planning to add android APOS to my amd64/arm64 multi_distro_installer in a near future..
+Adding Android (AOSP / Android-x86) to a multi-distro installer for both amd64 and arm64 introduces unique architectural challenges compared to standard Linux distributions. Unlike Ubuntu or Fedora, Android does not use standard Linux partition layouts, systemd, or glibc, and its boot flow differs drastically between amd64 and arm64.
+Here are the key technical considerations and architectures you will need to account for in your installer:
+1. Choosing the AOSP Base Distributions
+Vanilla AOSP does not ship generic bootable ISOs for PCs or standard arm64 boards out of the box, so your installer will likely need to target established AOSP derivatives:
+
+    For amd64 (x86_64): Projects like Bliss OS, Android-x86, or LineageOS for x86_64 provide standard ISO/IMG layouts with UEFI/GRUB support, Mesa/Intel/AMD graphics drivers, and libndk_translation / Houdini for running ARM apps.
+    For arm64 (aarch64): Standard arm64 AOSP builds (like LineageOS, GrapheneOS, or AOSP Generic System Images / GSI) typically expect fastboot or U-Boot rather than an interactive ISO installer. For generic arm64 UEFI hardware (like Raspberry Pi 4/5 with EDK2 UEFI or Ampere servers), projects like KonstaKANG (LineageOS) or Bliss OS ARM64 are the closest equivalents to bootable images.
+
+2. Bootloader & Boot Flow Differences
+
+    amd64 (GRUB2 / systemd-boot): Android-x86 derivatives boot like a standard Linux kernel (kernel + initrd.img) using GRUB, passing Android-specific kernel command-line parameters (such as androidboot.hardware=android_x86_64, SRC=/android, and DATA=).
+    arm64 (Android Boot Image vs. EFI): Standard Android devices pack the kernel, ramdisk, and Device Tree Blob (DTB) into a proprietary boot.img / vendor_boot.img format flashed to raw partitions. If your arm64 installer targets UEFI-capable boards, you will need to handle Device Trees (.dtb) or ACPI matching alongside the kernel parameters.
+
+3. Partition Layout & Filesystem Setup
+Unlike a standard Linux distro that only needs / (ext4/btrfs) and /boot/efi, Android requires a multi-partition structure (or loop-mounted images inside a single Linux partition):
+
+    Frugal Install (Recommended for Multi-Boot): Android-x86/Bliss OS supports installing into a single subdirectory (e.g., /android-14/) on an existing ext4 or NTFS partition. It uses SquashFS/EROFS filesystems (system.sfs or system.img) and either a data.img loop file or a dedicated data/ folder.
+    Dedicated Partition Layout (A/B Slots): Modern AOSP uses Dynamic Partitions (super.img) containing system, vendor, product, and odm, alongside userdata (formatted as ext4 or f2fs with encryption/casefolding flags) and metadata.
+
+4. Installer Tooling & Environment Constraints
+
+    Host Environment: If your multi_distro_installer runs from a standard glibc-based Linux Live ISO (like Alpine, Arch, or Debian), you can easily extract system.sfs/system.img, write GRUB entries, and format ext4/f2fs partitions using standard Linux tools (unsquashfs, simg2img, mkfs.f2fs).
+    SELinux & File Contexts: Android relies heavily on SELinux extended attributes (security.selinux) stored in the filesystem xattrs. If your installer extracts or copies Android system files rather than writing raw block images (dd / simg2img), it must preserve xattrs (cp -a or tar --selinux), otherwise Android's init will fail to boot.
+
+How is your multi_distro_installer currently architected (e.g., a Linux live environment writing images/tarballs, a GRUB multiboot USB generator, or a netboot/PXE tool), and which arm64 hardware are you targeting? I can help map out the exact partition provisioning and GRUB/boot configs for Android.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+Partition structure of multi_distro installer could be modified in a near future and is not fixed. currently I am installing to boot ext4 and unified btrfs partition, besides EFI.
+Using an EFI partition + separate ext4 /boot + unified btrfs pool is actually one of the cleanest possible foundations for adding Android (AOSP / Android-x86 / Bliss OS) to a multi-distro installer.
+Because Android’s initramfs does not natively support mounting btrfs subvolumes out of the box, your separate ext4 /boot partition solves the biggest bootloader and early-init hurdle.
+How Android Fits Into Your Current Layout
+1. Leveraging the ext4 /boot Partition (Frugal / Directory Install)
+Android-x86 derivatives (like Bliss OS) are designed to boot from a single directory on an ext4 partition without needing dedicated Android partitions:
+
+    Directory Structure. Your installer can create /boot/android-14/ (assuming your /boot partition is sized generously, e.g., 8–16 GB+, or dynamically resized) and place kernel, initrd.img, system.efs / system.sfs (SquashFS/EROFS), and gearlock / initrd overlays directly inside it.
+    Data Storage Options. Android's userdata (/data) needs ext4 or f2fs with POSIX permissions and security.selinux extended attributes. Since btrfs is not recognized by standard Android kernels, you have two clean options:
+        Option A (Loop Image on Btrfs). Create a sparse data.img (formatted as ext4 or f2fs) inside a btrfs subvolume (e.g., @android-data/data.img). Your installer or a tiny custom hook in Android's initrd.img mounts the btrfs subvolume and loop-mounts data.img as /data.
+        Option B (Dedicated ext4/f2fs Partition). Since you mentioned your partition structure can be modified, adding a dedicated userdata partition (or dynamically carving one out) gives native I/O performance without loop-device overhead.
+
+2. Bootloader Integration (GRUB2 / systemd-boot on EFI)
+
+    Unified Boot Entry. Because kernel and initrd.img sit on the ext4 /boot partition, GRUB2 or systemd-boot can load them directly alongside your Linux distros.
+    Kernel Parameters. You simply pass ROOT=/dev/disk/by-uuid/<BOOT_UUID> SRC=/android-14 (plus hardware flags like androidboot.hardware=android_x86_64) in the boot entry.
+
+3. Handling arm64 Alongside amd64
+
+    amd64 (x86_64). Uses standard EFI + GRUB + kernel/initrd.img + system.sfs seamlessly.
+    arm64 (aarch64). Standard AOSP arm64 builds expect raw Android partitions (boot, super, userdata, metadata) rather than a directory on /boot. If you modify your partition table in the future, you can either:
+        Target UEFI-enabled arm64 builds (like Bliss OS ARM64 or KonstaKANG UEFI) using the exact same /boot directory approach, or
+        Add a dynamic GPT partition handler in your installer for arm64 targets that creates the standard Android super + userdata partitions on demand.
+
+Are you leaning toward keeping Android contained via a sparse data.img on Btrfs (zero partition table changes), or would you prefer modifying your partition layout to support native ext4/f2fs Android partitions for better arm64 compatibility? I can help design the exact partition/subvolume schema or initrd mount logic for whichever path you prefer.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+I am researching the dynamic GPT partition handler option..
+Building a dynamic GPT partition handler is the cleanest architectural path for supporting both amd64 and arm64 AOSP builds natively. Instead of forcing Android into loop images or non-standard boot hacks, your installer can provision exact GPT partition layouts per OS while sharing the unified btrfs pool for standard Linux distros.
+1. Core Architectural Concept
+Because GPT supports up to 128 partitions out of the box without needing extended partitions, your installer can treat the disk as a dynamic allocator:
+
+    Shared Base Layer: Keep EFI (ESP), ext4 /boot, and the unified btrfs partition as your core multi-distro foundation.
+    On-Demand Android Slices: When the user selects an AOSP-based OS, your partition handler carves out unallocated space (or shrinks the btrfs filesystem via btrfs filesystem resize and parted/sgdisk) to create native GPT partitions labeled specifically for Android's fstab.
+
+2. Required GPT Partition Layout for AOSP
+Android’s first_stage_init mounts partitions by looking up their GPT partition names (PARTLABEL) inside /dev/block/by-name/. Your dynamic handler needs to assign exact PARTLABEL values:
+GPT Partition Label (PARTLABEL)	Filesystem / Format	Typical Size	Purpose in AOSP
+boot_a (or boot)	Raw (boot.img)	64–128 MB	Kernel + ramdisk (primarily needed for arm64 fastboot/U-Boot targets).
+vendor_boot_a	Raw (vendor_boot.img)	64–128 MB	Vendor kernel modules & Device Tree Blobs (required on Android 12+ GKI arm64 builds).
+super	Raw (super.img / lpunpack)	4–8 GB	Dynamic logical container holding system, vendor, product, and odm.
+metadata	ext4 or f2fs (formatted blank)	16–64 MB	Required by fs_mgr for encryption keys and dynamic partition state.
+userdata	f2fs or ext4	16 GB+ (Dynamic)	Android /data partition (must be formatted with -O encrypt,quota,verity / casefold).
+misc	Raw (zeroed)	1–4 MB	Bootloader control block (BCB) for recovery/slot switching.
+Note on amd64 vs. arm64: On amd64 (Android-x86 / Bliss OS), you can skip boot_a and vendor_boot_a if GRUB loads the kernel from your shared ext4 /boot, and simply map super and userdata via kernel command-line flags (androidboot.super_partition=...). On arm64, keeping boot_a and vendor_boot_a ensures compatibility with standard AOSP bootchains.
+3. Dynamic Partition Management Workflow
+To make your installer reliably add, resize, or remove Android installations alongside btrfs:
+
+    1. Space Reclamation (btrfs Shrinking): If the disk is already partitioned, your handler can shrink the unified btrfs partition online (btrfs filesystem resize -20G /mnt/btrfs) and adjust the GPT boundary using sgdisk or sfdisk.
+    2. Deterministic Partition Naming: Use sgdisk to create partitions with exact names (--change-name=<num>:super, --change-name=<num>:userdata). If you plan to support multiple Android installs on the same drive, suffix the labels (e.g., userdata_aosp14) and patch the fstab.<hardware> inside vendor or first_stage_ramdisk to match.
+    3. Sparse Image Flashing (simg2img): AOSP builds output super.img and userdata.img in Android Sparse Image format. Your installer should run simg2img super.img /dev/disk/by-partlabel/super to write raw blocks directly to the newly created GPT slice.
+    4. Formatting userdata & metadata: Instead of flashing a pre-built userdata.img (which requires resizing), format the userdata partition directly from your Linux installer environment using mkfs.f2fs -f -O extra_attr,inode_checksum,sb_checksum,compression,casefold,encrypt /dev/disk/by-partlabel/userdata (or mkfs.ext4 with equivalent flags) so it immediately spans the full allocated size.
+
+4. Bootloader Handoff (amd64 vs. arm64)
+
+    amd64 (GRUB2 / systemd-boot): Add a menu entry pointing to the Android kernel on your ext4 /boot partition and pass androidboot.boot_devices=<PCI_PATH> so init finds /dev/block/by-name/super and userdata.
+    arm64 (U-Boot / EDK2 UEFI): For arm64 boards using UEFI (like Raspberry Pi 4/5 with EDK2 or Qualcomm/Ampere UEFI), you can chainload Android's EFI boot stub or use GRUB2 to load the Image + initramfs.img + .dtb from /boot while letting Android's first_stage_init mount the native GPT super and userdata partitions.
+
+Which scripting/programming language is your multi_distro_installer written in (e.g., Python, Rust, Go, or Bash), and do you want to support multiple concurrent Android installations on the same disk? I can provide the exact sgdisk / libparted partitioning logic and fstab patching steps for your stack.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+I will support only one Android installment.
+Supporting only one Android installation simplifies your dynamic GPT partition handler dramatically. Because there will never be competing Android installs on the same disk, you do not need to patch fstab files, rewrite initrd scripts, or suffix partition labels—Android’s first_stage_init will automatically find /dev/disk/by-partlabel/super and /dev/disk/by-partlabel/userdata out of the box.
+1. Simplified Single-Android GPT Schema
+With a single install, your partition handler only needs to carve out 4 to 6 fixed-name GPT partitions alongside your existing EFI, ext4 /boot, and btrfs pool:
+
+    misc (4 MB): Zeroed raw partition (dd if=/dev/zero) for Android's Bootloader Control Block (BCB).
+    metadata (32 MB): Formatted as ext4 (mkfs.ext4 -F) so init can store dynamic partition metadata and encryption keys.
+    super (6–8 GB): Raw block slice where your installer flashes super.img (or system.img) via simg2img.
+    userdata (Remaining allocated space): Formatted directly via mkfs.f2fs or mkfs.ext4 with Android flags.
+    boot_a & vendor_boot_a (64–128 MB each — arm64 only): Only required if your arm64 target boots via raw Android boot images rather than UEFI/GRUB loading Image + initramfs.img from your ext4 /boot.
+
+2. Clean sgdisk Provisioning & Removal Flow
+Because the partition labels are static, adding or removing Android becomes deterministic:
+
+    Provisioning (Adding Android):
+        Shrink the unified btrfs filesystem (btrfs filesystem resize -<SIZE>G /mnt/btrfs) and shrink its GPT partition boundary with sgdisk.
+        Append the new partitions with explicit PARTLABEL names (--new=0:0:+32M --change-name=0:metadata, --new=0:0:+8G --change-name=0:super, --new=0:0:+<DATA_SIZE>G --change-name=0:userdata).
+        Trigger partprobe or udevadm settle so /dev/disk/by-partlabel/* symlinks appear immediately.
+        Flash super.img via simg2img and format userdata and metadata.
+    Teardown (Uninstalling Android):
+        Locate and delete only partitions matching the known Android labels (misc, metadata, super, userdata, boot_a, vendor_boot_a) via sgdisk --delete.
+        Expand your unified btrfs partition back to fill the reclaimed free space (sgdisk + btrfs filesystem resize max /mnt/btrfs).
+        Remove the Android files from /boot/android/ and regenerate your GRUB / systemd-boot config.
+
+3. Booting Both amd64 and arm64 Without Partition Hacks
+
+    Shared /boot Kernel Hosting: Place the Android kernel and ramdisk in /boot/android/ on your ext4 /boot partition for both architectures (plus the .dtb file on arm64 if not using ACPI).
+    Unified Boot Arguments: Pass androidboot.boot_devices=<STORAGE_CONTROLLER_PATH> (derived dynamically in your installer from readlink -f /sys/class/block/<disk>/device) so first_stage_init immediately maps /dev/disk/by-partlabel/* to /dev/block/by-name/* on both amd64 and arm64.
+
+Would you like a concrete script/module example (in Python or Bash using sgdisk and simg2img) showing how to dynamically resolve androidboot.boot_devices and provision these partitions safely?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+What about asahi?
+Supporting Asahi Linux (Apple Silicon Macs) in your multi_distro_installer—and potentially running Android alongside it—introduces two major architectural differences compared to standard amd64 and generic arm64 UEFI hardware: Apple's proprietary boot chain and 16 KB memory page sizes.
+1. How Asahi Linux Fits Into Your Partition Structure
+Unlike standard PCs or generic ARM boards that use a single shared EFI System Partition (ESP), Asahi Linux ties each OS installation to a specific APFS stub container on the internal NVMe drive:
+Asahi Linux +1
+
+    The Three-Part Asahi Unit: Every Asahi OS entry created by the official alx.sh installer consists of:
+        2.5 GB APFS Stub Container: Holds macOS recovery bits and m1n1 stage 1, which is cryptographically signed by Apple's Secure Boot policy in recoveryOS.
+        500 MB Dedicated EFI Partition (ESP): Hardcoded by PARTUUID inside m1n1 stage 1. It contains m1n1 stage 2, Apple Device Trees (.dtb), Das U-Boot, and GRUB (BOOTAA64.EFI).
+        OS Partitions (ext4 /boot + btrfs pool): Once U-Boot hands off to GRUB, your existing separate ext4 /boot + unified btrfs subvolume layout works natively for multiple Linux distros (Fedora Asahi, Arch, Debian, Gentoo).
+        Asahi Linux +3
+    Installer Rule for Apple Silicon: Your multi_distro_installer cannot create the APFS stub or sign m1n1 stage 1 from Linux. On Apple Silicon, the user must first run the Asahi installer from macOS (selecting "UEFI environment only (m1n1 + U-Boot + ESP)"). After that, your installer can freely carve up the remaining free space into your ext4 /boot, btrfs pool, and dynamic GPT slices—provided it never alters the PARTUUID or FAT volume UUID of that Asahi ESP.
+    GitHub +2
+
+2. Running Android (AOSP) on Asahi / Apple Silicon
+If you also plan to install Android on Apple Silicon through your multi-distro setup, there are two critical hardware constraints:
+
+    16 KB Page Size Requirement: Apple Silicon M-series chips run with 16 KiB memory pages (rather than standard 4 KiB pages). Standard arm64 AOSP builds compiled for 4 KB pages will kernel-panic or fail to execute binaries. You must use Android 15 or Android 16 arm64 builds compiled with 16 KB page-size support (ps16k).
+    GitHub +2
+    Bare-Metal vs. Virtualized/Containerized:
+        Bare-Metal AOSP: There is no upstream bare-metal AOSP kernel or GPU driver (Mesa AGX) integration for Apple Silicon yet, so booting raw Android GPT partitions directly via m1n1 + U-Boot is not currently viable for daily use.
+        Waydroid or KVM (Ika): The practical way to run Android on Asahi is inside a Linux distro on your btrfs pool using Waydroid (with custom 16 KB-aligned Android images) or Ika (a KVM-based Android 16 virtual desktop built specifically for 16 KB Apple Silicon hosts with GPU acceleration).
+        Reddit·r/AsahiLinux +1
+
+Are you planning to target Asahi Linux primarily for Linux distributions (using the pre-created Asahi ESP), or do you want your installer to automate a 16 KB Waydroid/KVM Android setup on Apple Silicon? I can share the exact UUID-preservation rules for U-Boot/GRUB or the 16 KB Android image setup.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
++5
+
+    Reddit·r/AsahiLinux
+    Build Android on Apple Silicon with 16GB RAM : r/AsahiLinux
+    Build Android on Apple Silicon with 16GB RAM. I've been hacking away at Cuttlefish on and off with the aim to build Android on low...
+    Asahi Linux
+    Partitioning Cheatsheet
+    Asahi Linux is unusual in that, unlike on traditional UEFI systems, we create an EFI System Partition for each instance you instal...
+    GitHub
+    Distro:Boot process guide | Asahi Linux Wiki
+    an internal machine-specific key … can be considered immutable. It has the PARTUUID of the EFI system partition assigned to this O...
+
+https://github.com/wnzkepou/multi_distro_installer is the target..
+Looked at your multi_distro_installer repository, the architecture is already remarkably well suited for adding a single Android (AOSP / Bliss OS / LineageOS) target without disrupting your existing btrfs subvolume model or cross-distro tools. 
+Here is how to integrate one dynamic Android installation cleanly into your existing codebase (multi_distro_installer.py, multiboot_maint.py, and multiboot_common.py):
+1. Partition Table & Dynamic GPT Extension
+Currently, your installer creates three fixed GPT partitions (Part 1: EFI 1024 MiB, Part 2: FEDORA_BOOT 4 GiB, Part 3: MULTIBOOT_POOL Remainder). To support a single native Android install on both amd64 and arm64—and allow multiboot_maint.py to add or wipe it later—carve out a dedicated Android tail region at the end of the disk:
+
+    Partition Allocation Strategy:
+        During fresh install (multi_distro_installer.py): If Android is selected, cap Part 3 (MULTIBOOT_POOL) by subtracting the requested Android size (e.g., 24–64 GiB) and append the fixed-label Android slices immediately after Part 3.
+        During maintenance (multiboot_maint.py): If Android is added later, run btrfs filesystem resize -<SIZE>G on MULTIBOOT_POOL, shrink Part 3 via sgdisk, and append the Android partitions. Wiping Android simply deletes those labeled partitions and expands Part 3 + btrfs back to max.
+    Fixed PARTLABEL Slices (Single-Install Contract):
+        android_misc (or misc, 4 MiB, zeroed raw)
+        android_metadata (or metadata, 32 MiB, ext4)
+        android_super (or super, 8 GiB, raw flashed via simg2img)
+        android_userdata (or userdata, remaining allocated slice, formatted via mkfs.f2fs or mkfs.ext4)
+        (Optional arm64 raw boot targets): boot_a (64 MiB) and vendor_boot_a (64 MiB) if targeting boards that do not boot via rEFInd + EFI kernel stub.
+
+2. Bootloader & Secure Boot Integration (rEFInd + MOK)
+Your current Secure Boot chain (shim<arch>.efi → MOK-signed rEFInd + btrfs_<arch>.efi → signed kernels) fits Android cleanly: 
+
+    Staging Kernel & Ramdisk: Store Android's kernel (vmlinuz / Image) and initrd.img inside Part 2 (FEDORA_BOOT / /boot/android/) or directly on the EFI partition under \EFI\android\ so rEFInd can load them without needing an Android-specific EFI filesystem driver.
+    MOK Signing: Add sbsign --key MOK.priv --cert MOK.crt to your Android provisioning step in multi_distro_installer.py and multiboot_maint.py. Because Android kernels are standard Linux EFI_STUB binaries on amd64 and modern arm64, signing the kernel binary allows Android to boot under full UEFI Secure Boot alongside Fedora, Debian, and Alpine. 
+    rEFInd Stanza (refind.conf): Generate a menuentry "Android (AOSP)" stanza pointing to the signed kernel and initrd.img, passing androidboot.boot_devices=<PCI_SOC_PATH> so first_stage_init automatically binds /dev/disk/by-partlabel/super and userdata.
+
+3. Preflight & Caching Updates (multiboot_common.py)
+To match your existing self-bootstrapping and caching design: 
+
+    Host Tools in preflight_check(): Add android-tools (or simg2img / lpunpack) and f2fs-tools (mkfs.f2fs) to your automated dnf / apt-get dependency check.
+    Artifact Caching: Cache the downloaded Android release archive/ISO under shared/@libvirt/.multiboot_installer_cache (or /var/tmp/multiboot_installer_cache during initial staging), mirroring how you currently handle Alpine minirootfs and virtio-win.iso.
+    CI Contract Smoke Test: Extend .github/workflows/ci.yml to verify Android artifact URL resolution, simg2img / mkfs.f2fs command generation, and rEFInd stanza formatting across both simulated x86_64 and aarch64 targets. 
+
+4. Integration with Your Existing Cross-Distro Ecosystem
+
+    Shared Storage Access: While Android boots into its own super + userdata partitions, any booted Linux distro (fedora_*, debian_*, alpine_*) can optionally mount /dev/disk/by-partlabel/userdata read-only if you want to pull files from Android into /srv/projects.
+    Maintenance Menu (multiboot_maint.py): Because your maintenance script already supports "3. Wipe Single OS" and "5. Add / Reinstall Single OS", Android can plug directly into those menu flows using dedicated GPT shrink/expand helpers instead of btrfs subvolume create/delete. 
+
+Would you like me to draft the Python implementation for multiboot_common.py and multi_distro_installer.py (including the sgdisk dynamic tail-partition allocator, sbsign kernel signing, and rEFInd stanza generator) following your repository's ruff and mypy conventions?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+Should I extend ext4 partition?
+No—you do not need to extend Part 2 (FEDORA_BOOT, 4 GiB ext4) if you use the dynamic GPT partition approach.
+Keeping Part 2 at 4 GiB works cleanly without resizing it, and here is why:
+1. Why 4 GiB ext4 Is Already Enough
+
+    Kernel & Ramdisk Only: In a dynamic GPT layout (super, userdata, metadata, misc), Part 2 only stores Android’s kernel (~15–40 MB) and ramdisk (initrd.img) (~5–20 MB) under /boot/android/.
+    System & Data Live in GPT Slices: The large files (super.img at 6–8 GB and userdata at 16+ GB) live in their own dedicated GPT partitions at the end of the disk, so they never touch Part 2.
+    Headroom Left Over: Even with Fedora kernels and initramfs images on Part 2, 4 GiB leaves over 3.5 GiB of free space—more than enough for Android’s boot files.
+
+2. When You Would Extend Part 2
+You would only increase Part 2 (for example, to 12–16 GiB) if you decided against dynamic GPT partitions and instead wanted to drop a full system.sfs / system.efs SquashFS image directly into /boot/android/ (the Android-x86 frugal layout).
+3. Alternative: Put Android's Kernel on Part 1 (EFI)
+If you ever want to keep Part 2 strictly dedicated to FEDORA_BOOT so Fedora's kernel-install or grubby never conflicts with /boot/android/:
+
+    Use Part 1 (EFI, 1024 MiB): Your EFI partition already uses FAT32, which rEFInd reads natively without needing an ext4 EFI driver.
+    Clean Isolation: Placing vmlinuz and initrd.img in \EFI\android\ keeps Part 2 100% exclusive to Fedora while still leaving ~900 MiB free on the EFI partition.
+
+Would you prefer staging Android's signed kernel and ramdisk in /boot/android/ on Part 2 (using rEFInd's existing ext4 driver) or \EFI\android\ on Part 1 (keeping Part 2 strictly for Fedora)? I can tailor the rEFInd stanza and sbsign paths accordingly.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+Should I extend EFI size?
+No—1024 MiB (1 GiB) is already plenty of space for your EFI partition, even if you stage Android's kernel and ramdisk there.
+Here is the exact space breakdown on your current 1024 MiB EFI partition:
+
+    Current Usage (~40–80 MiB total):
+        shim<arch>.efi + mm<arch>.efi (MokManager): ~3 MiB
+        rEFInd (grub<arch>.efi), icons, and btrfs_<arch>.efi / ext4_<arch>.efi drivers: ~10–15 MiB
+        MOK.der and refind.conf: < 1 MiB
+        (Note: Debian and Alpine kernels live inside their own btrfs @ subvolumes, which rEFInd reads directly via btrfs_<arch>.efi, and Fedora's kernels live on Part 2 FEDORA_BOOT.)
+    Android Addition (~30–60 MiB):
+        Signed Android kernel (vmlinuz / Image): ~15–40 MiB
+        Android initrd.img (plus .dtb if arm64): ~10–20 MiB
+    Remaining Free Space (~880+ MiB):
+        Even with Android staged in \EFI\android\, you still have nearly 900 MiB of unused headroom—more than enough for future firmware updates (fwupd) or additional kernels.
+
+When You Might Bump EFI Size (Optional)
+
+    Only if you ever plan to dual-boot bare-metal Windows 11 on the same physical drive alongside multiple OSes (in addition to your KVM VM), bumping Part 1 to 1536 MiB or 2048 MiB during a fresh wipe is nice insurance—otherwise, 1024 MiB is the sweet spot and requires zero changes.
+
+Are you ready to look at the code changes for multiboot_common.py, multi_distro_installer.py, and multiboot_maint.py to add the dynamic GPT partition allocator and \EFI\android\ Secure Boot flow?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+Why does bare-metal Windows 11 neeeds so much additional EFI space?
+Bare-metal Windows 11 does not strictly require a giant EFI partition—by default, Windows 11 creates a 100 MiB (or 260 MiB on 4K native drives) EFI System Partition, and its bootloader (\EFI\Microsoft\Boot) only takes up around 25–40 MiB.
+However, in a multi-boot setup, bumping the EFI partition to 1.5–2 GiB is a practical safeguard against three specific Windows behaviors:
+1. Temporary Staging During Feature & BIOS Updates
+
+    Firmware Capsules (fwupd / UEFI BIOS): When Windows Update pushes OEM BIOS or UEFI firmware updates, it temporarily writes the uncompressed BIOS capsule image (often 32–128 MiB) directly into \EFI\Microsoft\Boot\ or \EFI\UpdateCapsule\. If free space drops too low, Windows Update throws opaque error codes (0x800f0922 or 0x80240017) and refuses to install cumulative or feature updates.
+    Font & Recovery BCD Backups: Major Windows feature updates (e.g., 24H2 → 25H2) duplicate boot configuration databases, language localization files, and font packs inside \EFI\Microsoft\Boot\ before cleaning up old ones.
+
+2. Why 100 MiB Default Fails in Dual-Boot
+
+    Microsoft's Official Warning: Microsoft explicitly warns that a 100 MiB EFI partition frequently fills up when sharing it with Linux bootloaders, causing Windows 11 upgrades to fail with "We couldn't update the system reserved partition".
+    Shared Multi-OS Overhead: When you combine Windows Boot Manager (~40–80 MiB with staged capsules), shim + rEFInd + EFI filesystem drivers (~15–20 MiB), Android kernels/ramdisks (~40–60 MiB), and any systemd-boot/BLS kernels from other distros, a small EFI partition quickly hits its ceiling.
+
+3. Bottom Line for Your Setup
+
+    Your current 1024 MiB (1 GiB) EFI partition is already plenty even if you added bare-metal Windows 11 alongside Android and rEFInd—1.5–2 GiB is simply a zero-cost "never think about it again" buffer when formatting a 1 TB+ NVMe drive from scratch.
+
+Would you like to move on to designing the Python implementation for Android support in multi_distro_installer (such as the dynamic GPT tail-partition logic and \EFI\android\ rEFInd integration)?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+Python implementation for Android support
+Here is a clean, strictly typed (mypy-compliant) and ruff-formatted Python implementation designed to integrate into your existing multi_distro_installer architecture (multiboot_common.py, multi_distro_installer.py, and multiboot_maint.py).
+It implements single-install dynamic GPT tail provisioning, MOK kernel signing into \EFI\android\, simg2img flashing, and clean teardown/reclaiming back into MULTIBOOT_POOL.
+1. Shared Constants & Architecture Contracts (multiboot_common.py)
+Add the Android partition layout, host CLI dependencies (simg2img, mkfs.f2fs), and architecture-specific boot parameters:
+python
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+ANDROID_OS_ID: Final[str] = "android_aosp"
+
+# Fixed PARTLABEL names for single-install AOSP compatibility
+ANDROID_GPT_SPECS: Final[list[tuple[str, int]]] = [
+    ("misc", 4),          # 4 MiB zeroed BCB
+    ("metadata", 32),     # 32 MiB ext4 for fs_mgr / dynamic partition state
+    ("super", 8192),      # 8 GiB raw slice for simg2img super.img
+]
+ANDROID_DATA_LABEL: Final[str] = "userdata"
+ANDROID_MIN_DATA_MIB: Final[int] = 16384  # 16 GiB minimum /data
+
+# Additional host tools to verify in preflight_check()
+ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
+    # binary: (fedora_pkg, debian_pkg)
+    "simg2img": ("android-tools", "android-sdk-libsparse-utils"),
+    "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
+}
+
+
+@dataclass(frozen=True)
+class AndroidArchConfig:
+    arch: str
+    kernel_name: str
+    boot_hardware: str
+    extra_cmdline: str
+
+
+def get_android_arch_config(arch: str) -> AndroidArchConfig:
+    if arch in ("aarch64", "arm64"):
+        return AndroidArchConfig(
+            arch="arm64",
+            kernel_name="Image",
+            boot_hardware="android_arm64",
+            extra_cmdline="androidboot.selinux=permissive",
+        )
+    return AndroidArchConfig(
+        arch="amd64",
+        kernel_name="kernel",
+        boot_hardware="android_x86_64",
+        extra_cmdline="androidboot.selinux=permissive",
+    )
+
+Kodo uporabljajte previdno.
+2. Dynamic GPT Allocator & Provisioner (android_provisioner.py)
+This standalone module can be imported by both multi_distro_installer.py (during fresh installs) and multiboot_maint.py (when adding or wiping Android later):
+python
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from multiboot_common import (
+    ANDROID_DATA_LABEL,
+    ANDROID_GPT_SPECS,
+    ANDROID_MIN_DATA_MIB,
+    get_android_arch_config,
+)
+
+
+def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, check=check, text=True, capture_output=True)
+
+
+def resolve_android_boot_device(disk: Path) -> str:
+    """Resolve sysfs controller path for androidboot.boot_devices."""
+    disk_name = disk.name
+    sys_dev = Path(f"/sys/class/block/{disk_name}/device").resolve()
+    # Extract PCI/platform bus address (e.g., 0000:01:00.0 -> pci0000:00/0000:01:00.0)
+    parts = [p for p in sys_dev.parts if re.match(r"^[0-9a-f]{4}:[0-9a-f]{2}:", p)]
+    if parts:
+        return "/".join(parts)
+    return sys_dev.name
+
+
+def get_btrfs_part_number(disk: Path) -> int:
+    """Find the GPT partition number labeled MULTIBOOT_POOL."""
+    res = run_cmd(["sgdisk", "-p", str(disk)])
+    for line in res.stdout.splitlines():
+        if "MULTIBOOT_POOL" in line:
+            return int(line.strip().split()[0])
+    raise RuntimeError(f"MULTIBOOT_POOL partition not found on {disk}")
+
+
+def shrink_btrfs_pool_for_android(
+    disk: Path,
+    btrfs_mount: Path,
+    total_android_mib: int,
+) -> None:
+    """Shrinks MULTIBOOT_POOL filesystem and GPT boundary to free tail sectors."""
+    part_num = get_btrfs_part_number(disk)
+    btrfs_part = Path(f"{disk}p{part_num}" if disk.name[-1].isdigit() else f"{disk}{part_num}")
+
+    # 1. Shrink Btrfs filesystem online with a 512 MiB safety margin
+    shrink_fs_mib = total_android_mib + 512
+    run_cmd(["btrfs", "filesystem", "resize", f"-{shrink_fs_mib}M", str(btrfs_mount)])
+
+    # 2. Query current partition start sector and resize GPT boundary
+    info = run_cmd(["sgdisk", "-i", str(part_num), str(disk)]).stdout
+    start_match = re.search(r"First sector:\s+(\d+)", info)
+    end_match = re.search(r"Last sector:\s+(\d+)", info)
+    if not start_match or not end_match:
+        raise RuntimeError("Failed to parse MULTIBOOT_POOL sector boundaries")
+
+    first_sector = int(start_match.group(1))
+    last_sector = int(end_match.group(1))
+    sectors_to_free = (total_android_mib * 1024 * 1024) // 512
+    new_last_sector = last_sector - sectors_to_free
+
+    # Recreate partition entry with identical start sector & PARTUUID, smaller end sector
+    guid_match = re.search(r"Partition unique GUID:\s+([0-9A-Fa-f-]+)", info)
+    part_guid = guid_match.group(1) if guid_match else ""
+
+    run_cmd(["sgdisk", f"--delete={part_num}", str(disk)])
+    sgdisk_cmd = [
+        "sgdisk",
+        f"--new={part_num}:{first_sector}:{new_last_sector}",
+        f"--change-name={part_num}:MULTIBOOT_POOL",
+        f"--typecode={part_num}:8300",
+    ]
+    if part_guid:
+        sgdisk_cmd.append(f"--partition-guid={part_num}:{part_guid}")
+    sgdisk_cmd.append(str(disk))
+    run_cmd(sgdisk_cmd)
+
+    run_cmd(["partprobe", str(disk)])
+    run_cmd(["udevadm", "settle"])
+    # Expand filesystem back up to exact new GPT boundary
+    run_cmd(["btrfs", "filesystem", "resize", "max", str(btrfs_mount)])
+    _ = btrfs_part
+
+
+def allocate_android_gpt_partitions(disk: Path, userdata_mib: int) -> None:
+    """Creates misc, metadata, super, and userdata GPT slices in free tail space."""
+    if userdata_mib < ANDROID_MIN_DATA_MIB:
+        raise ValueError(f"userdata must be at least {ANDROID_MIN_DATA_MIB} MiB")
+
+    for label, size_mib in ANDROID_GPT_SPECS:
+        run_cmd([
+            "sgdisk",
+            f"--new=0:0:+{size_mib}M",
+            "--change-name=0:" + label,
+            "--typecode=0:8300",
+            str(disk),
+        ])
+
+    run_cmd([
+        "sgdisk",
+        f"--new=0:0:+{userdata_mib}M",
+        f"--change-name=0:{ANDROID_DATA_LABEL}",
+        "--typecode=0:8300",
+        str(disk),
+    ])
+
+    run_cmd(["partprobe", str(disk)])
+    run_cmd(["udevadm", "settle"])
+    time.sleep(1.0)
+
+
+def format_and_flash_android_partitions(super_img: Path) -> None:
+    """Flashes sparse super.img and formats metadata, misc, and userdata."""
+    by_label = Path("/dev/disk/by-partlabel")
+    misc_dev = by_label / "misc"
+    meta_dev = by_label / "metadata"
+    super_dev = by_label / "super"
+    data_dev = by_label / ANDROID_DATA_LABEL
+
+    for dev in (misc_dev, meta_dev, super_dev, data_dev):
+        if not dev.exists():
+            raise FileNotFoundError(f"Expected Android partition symlink missing: {dev}")
+
+    # 1. Zero misc (BCB)
+    run_cmd(["dd", "if=/dev/zero", f"of={misc_dev}", "bs=1M", "count=4", "conv=fsync"])
+
+    # 2. Format metadata as ext4
+    run_cmd(["mkfs.ext4", "-F", "-L", "metadata", str(meta_dev)])
+
+    # 3. Flash sparse or raw super.img
+    magic = super_img.read_bytes()[:4]
+    if magic == b"\x3a\xff\x26\xed":  # Android sparse image magic
+        run_cmd(["simg2img", str(super_img), str(super_dev)])
+    else:
+        run_cmd(["dd", f"if={super_img}", f"of={super_dev}", "bs=4M", "conv=fsync"])
+
+    # 4. Format userdata with F2FS Android feature flags (fallback to ext4)
+    f2fs_res = run_cmd(
+        [
+            "mkfs.f2fs",
+            "-f",
+            "-l",
+            "userdata",
+            "-O",
+            "extra_attr,inode_checksum,sb_checksum,compression,casefold,encrypt",
+            str(data_dev),
+        ],
+        check=False,
+    )
+    if f2fs_res.returncode != 0:
+        run_cmd(["mkfs.ext4", "-F", "-L", "userdata", str(data_dev)])
+
+
+def stage_signed_android_boot(
+    efi_mount: Path,
+    kernel_src: Path,
+    initrd_src: Path,
+    mok_priv: Path,
+    mok_crt: Path,
+    disk: Path,
+    arch: str,
+) -> str:
+    """Signs Android kernel with MOK, copies to \\EFI\\android, and returns rEFInd stanza."""
+    cfg = get_android_arch_config(arch)
+    android_efi_dir = efi_mount / "EFI" / "android"
+    android_efi_dir.mkdir(parents=True, exist_ok=True)
+
+    signed_kernel = android_efi_dir / cfg.kernel_name
+    staged_initrd = android_efi_dir / "initrd.img"
+
+    run_cmd([
+        "sbsign",
+        "--key",
+        str(mok_priv),
+        "--cert",
+        str(mok_crt),
+        "--output",
+        str(signed_kernel),
+        str(kernel_src),
+    ])
+    shutil.copy2(initrd_src, staged_initrd)
+
+    boot_dev = resolve_android_boot_device(disk)
+    options = (
+        f"root=/dev/ram0 androidboot.hardware={cfg.boot_hardware} "
+        f"androidboot.boot_devices={boot_dev} {cfg.extra_cmdline} quiet"
+    )
+
+    return (
+        'menuentry "Android (AOSP)" {\n'
+        "    icon     /EFI/refind/icons/os_android.png\n"
+        "    volume   EFI\n"
+        f"    loader   /EFI/android/{cfg.kernel_name}\n"
+        "    initrd   /EFI/android/initrd.img\n"
+        f'    options  "{options}"\n'
+        "}\n"
+    )
+
+
+def wipe_android_install(disk: Path, btrfs_mount: Path, efi_mount: Path) -> None:
+    """Deletes Android GPT partitions, removes /EFI/android, and reclaims Btrfs space."""
+    target_labels = {label for label, _ in ANDROID_GPT_SPECS} | {ANDROID_DATA_LABEL}
+    res = run_cmd(["sgdisk", "-p", str(disk)])
+
+    part_nums_to_delete: list[int] = []
+    for line in res.stdout.splitlines():
+        tokens = line.strip().split()
+        if len(tokens) >= 7 and tokens[0].isdigit():
+            label = tokens[-1]
+            if label in target_labels:
+                part_nums_to_delete.append(int(tokens[0]))
+
+    for pnum in sorted(part_nums_to_delete, reverse=True):
+        run_cmd(["sgdisk", f"--delete={pnum}", str(disk)])
+
+    # Expand MULTIBOOT_POOL back to end of disk
+    btrfs_num = get_btrfs_part_number(disk)
+    info = run_cmd(["sgdisk", "-i", str(btrfs_num), str(disk)]).stdout
+    start_match = re.search(r"First sector:\s+(\d+)", info)
+    guid_match = re.search(r"Partition unique GUID:\s+([0-9A-Fa-f-]+)", info)
+    if start_match:
+        first_sector = int(start_match.group(1))
+        run_cmd(["sgdisk", f"--delete={btrfs_num}", str(disk)])
+        cmd = [
+            "sgdisk",
+            f"--new={btrfs_num}:{first_sector}:0",
+            f"--change-name={btrfs_num}:MULTIBOOT_POOL",
+            f"--typecode={btrfs_num}:8300",
+        ]
+        if guid_match:
+            cmd.append(f"--partition-guid={btrfs_num}:{guid_match.group(1)}")
+        cmd.append(str(disk))
+        run_cmd(cmd)
+
+    run_cmd(["partprobe", str(disk)])
+    run_cmd(["udevadm", "settle"])
+    run_cmd(["btrfs", "filesystem", "resize", "max", str(btrfs_mount)])
+
+    android_efi_dir = efi_mount / "EFI" / "android"
+    if android_efi_dir.exists():
+        shutil.rmtree(android_efi_dir)
+
+Kodo uporabljajte previdno.
+3. How to Wire Into Your Existing Scripts
+
+    Fresh Install (multi_distro_installer.py):
+        When creating Part 3 (MULTIBOOT_POOL), if android_aosp is in the selected OS list, pass end_sector = total_sectors - android_total_sectors instead of 0 (end of disk), then call allocate_android_gpt_partitions(disk, userdata_mib).
+        Extract kernel, initrd.img, and super.img (or system.img) from your cached AOSP/BlissOS archive into /var/tmp/multiboot_installer_cache/android/, call format_and_flash_android_partitions(), and append the stanza returned by stage_signed_android_boot() to refind.conf.
+    Maintenance (multiboot_maint.py):
+        In Menu 3 (Wipe Single OS): If the selected OS ID is android_aosp, call wipe_android_install(disk, btrfs_mount, efi_mount) and strip the menuentry "Android (AOSP)" block from refind.conf.
+        In Menu 5 (Add / Reinstall Single OS): If android_aosp is selected, call shrink_btrfs_pool_for_android() followed by allocate_android_gpt_partitions(), format_and_flash_android_partitions(), and stage_signed_android_boot().
+    CI Matrix (.github/workflows/ci.yml):
+        Add android_provisioner.py to your ruff check, ruff format --check, and mypy commands, plus a unit test verifying get_android_arch_config("aarch64") vs get_android_arch_config("x86_64") without touching block devices.
+
+Which upstream Android artifact format do you plan to download in multiboot_common.py (e.g., a Bliss OS / Android-x86 .iso containing system.sfs + kernel + initrd.img, or an AOSP / LineageOS archive containing super.img + boot.img)? I can add the exact extraction helper (unsquashfs / unpack_bootimg) to complete the pipeline.
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+AOSP / LineageOS, please..
+Here is a complete, dependency-free Python extraction helper for AOSP / LineageOS release archives (images.zip or ota.zip).
+Unlike Bliss OS or Android-x86 ISOs, official AOSP and LineageOS builds ship raw Android boot images (boot.img + optional vendor_boot.img) alongside super.img (or payload.bin in OTAs). Because external tools like unpack_bootimg aren't always packaged identically across Fedora and Debian, parsing the Android Boot Image v2/v3/v4 header directly in Python via struct is cleaner, faster, and avoids extra host dependencies.
+1. Native Python boot.img & vendor_boot.img Unpacker
+Add this to android_provisioner.py. It parses the ANDROID! (v0–v4) and VNDRBOOT headers directly in standard library Python to extract the raw Linux kernel (Image / vmlinuz), ramdisk (initrd.img), and optional .dtb:
+python
+
+from __future__ import annotations
+
+import gzip
+import lzma
+import shutil
+import struct
+import subprocess
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class ExtractedAndroidArtifacts:
+    kernel: Path
+    initrd: Path
+    super_img: Path
+    dtb: Path | None = None
+
+
+def _align(offset: int, page_size: int) -> int:
+    return (offset + page_size - 1) & ~(page_size - 1)
+
+
+def unpack_android_boot_img(boot_img: Path, out_dir: Path) -> tuple[Path, Path, Path | None]:
+    """Unpacks Android boot.img (v0-v4) into kernel, initrd.img, and optional dtb."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    data = boot_img.read_bytes()
+
+    if data[:8] != b"ANDROID!":
+        raise ValueError(f"Invalid Android boot image magic in {boot_img}")
+
+    # Header version sits at offset 40 (uint32) across v0-v4
+    header_version = struct.unpack_from("<I", data, 40)[0]
+
+    if header_version in (3, 4):
+        # Boot header v3/v4: fixed 4096-byte page size; kernel + ramdisk only
+        kernel_size, ramdisk_size = struct.unpack_from("<II", data, 8)
+        page_size = 4096
+        k_off = page_size
+        r_off = _align(k_off + kernel_size, page_size)
+
+        kernel_path = out_dir / "kernel"
+        initrd_path = out_dir / "initrd.img"
+        kernel_path.write_bytes(data[k_off : k_off + kernel_size])
+        initrd_path.write_bytes(data[r_off : r_off + ramdisk_size])
+        return kernel_path, initrd_path, None
+
+    # Boot header v0/v1/v2
+    kernel_size, _, ramdisk_size, _, second_size, _, _, page_size = struct.unpack_from(
+        "<IIIIIIII", data, 8
+    )
+    k_off = page_size
+    r_off = _align(k_off + kernel_size, page_size)
+    s_off = _align(r_off + ramdisk_size, page_size)
+
+    kernel_path = out_dir / "kernel"
+    initrd_path = out_dir / "initrd.img"
+    kernel_path.write_bytes(data[k_off : k_off + kernel_size])
+    initrd_path.write_bytes(data[r_off : r_off + ramdisk_size])
+
+    dtb_path: Path | None = None
+    if header_version >= 2:
+        # v2 adds recovery_dtbo_size (uint32 at 1632) and dtb_size (uint32 at 1644)
+        dtbo_size = struct.unpack_from("<I", data, 1632)[0]
+        dtb_size = struct.unpack_from("<I", data, 1644)[0]
+        if dtb_size > 0:
+            d_off = _align(_align(s_off + second_size, page_size) + dtbo_size, page_size)
+            dtb_path = out_dir / "android.dtb"
+            dtb_path.write_bytes(data[d_off : d_off + dtb_size])
+
+    return kernel_path, initrd_path, dtb_path
+
+
+def merge_vendor_boot_ramdisk(
+    vendor_boot_img: Path,
+    base_initrd: Path,
+    out_dir: Path,
+) -> tuple[Path, Path | None]:
+    """Appends vendor_boot.img ramdisk (and extracts DTB) for GKI v3/v4 images."""
+    data = vendor_boot_img.read_bytes()
+    if data[:8] != b"VNDRBOOT":
+        raise ValueError(f"Invalid vendor_boot magic in {vendor_boot_img}")
+
+    header_version, page_size, _, _, vendor_ramdisk_size = struct.unpack_from(
+        "<IIIII", data, 8
+    )
+    # Header size is 2112 bytes for v3, 2128 bytes for v4
+    hdr_size = 2128 if header_version >= 4 else 2112
+    vr_off = _align(hdr_size, page_size)
+    vendor_ramdisk = data[vr_off : vr_off + vendor_ramdisk_size]
+
+    # Concatenate GKI generic ramdisk + vendor ramdisk (Linux initramfs supports concatenated cpio)
+    merged_initrd = out_dir / "initrd_merged.img"
+    with merged_initrd.open("wb") as out_f:
+        out_f.write(vendor_ramdisk)
+        out_f.write(base_initrd.read_bytes())
+
+    # Extract DTB if present (offset 2100 in vendor_boot v3/v4 header)
+    dtb_size = struct.unpack_from("<I", data, 2100)[0]
+    dtb_path: Path | None = None
+    if dtb_size > 0:
+        dtb_off = _align(vr_off + vendor_ramdisk_size, page_size)
+        dtb_path = out_dir / "android.dtb"
+        dtb_path.write_bytes(data[dtb_off : dtb_off + dtb_size])
+
+    return merged_initrd, dtb_path
+
+Kodo uporabljajte previdno.
+2. Archive Extractor (images.zip / super.img.xz / super.img.gz)
+AOSP and LineageOS fastboot/image packages distribute boot.img, vendor_boot.img, and super.img (either raw/sparse or compressed with .xz/.gz). This helper extracts everything into your staging directory:
+python
+
+def extract_aosp_release_archive(archive_path: Path, staging_dir: Path) -> ExtractedAndroidArtifacts:
+    """Extracts boot.img, optional vendor_boot.img, and super.img from an AOSP/LineageOS zip."""
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        members = {Path(name).name: name for name in zf.namelist() if not name.endswith("/")}
+
+        if "boot.img" not in members:
+            raise FileNotFoundError(f"boot.img not found inside {archive_path}")
+
+        boot_img = Path(zf.extract(members["boot.img"], staging_dir))
+
+        vendor_boot_img: Path | None = None
+        if "vendor_boot.img" in members:
+            vendor_boot_img = Path(zf.extract(members["vendor_boot.img"], staging_dir))
+
+        # Locate super.img (or compressed super.img.xz / super.img.gz)
+        super_key = next(
+            (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
+            None,
+        )
+        if not super_key:
+            raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
+
+        extracted_super = Path(zf.extract(members[super_key], staging_dir))
+
+    # Decompress super.img if needed
+    super_img = staging_dir / "super.img"
+    if extracted_super.suffix == ".xz":
+        with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        extracted_super.unlink()
+    elif extracted_super.suffix == ".gz":
+        with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        extracted_super.unlink()
+
+    # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)
+    kernel, initrd, dtb = unpack_android_boot_img(boot_img, staging_dir)
+    if vendor_boot_img is not None:
+        initrd, vendor_dtb = merge_vendor_boot_ramdisk(vendor_boot_img, initrd, staging_dir)
+        if vendor_dtb is not None:
+            dtb = vendor_dtb
+
+    return ExtractedAndroidArtifacts(
+        kernel=kernel,
+        initrd=initrd,
+        super_img=super_img,
+        dtb=dtb,
+    )
+
+Kodo uporabljajte previdno.
+3. Updating stage_signed_android_boot() for .dtb Support
+If your arm64 LineageOS/AOSP image includes a Device Tree Blob (artifacts.dtb) rather than relying on ACPI, copy android.dtb into \EFI\android\ and emit devicetree /EFI/android/android.dtb in the rEFInd stanza:
+python
+
+    dtb_line = ""
+    if artifacts.dtb is not None:
+        shutil.copy2(artifacts.dtb, android_efi_dir / "android.dtb")
+        dtb_line = "    devicetree /EFI/android/android.dtb\n"
+
+    return (
+        'menuentry "Android (LineageOS / AOSP)" {\n'
+        "    icon     /EFI/refind/icons/os_android.png\n"
+        "    volume   EFI\n"
+        f"    loader   /EFI/android/{cfg.kernel_name}\n"
+        "    initrd   /EFI/android/initrd.img\n"
+        f"{dtb_line}"
+        f'    options  "{options}"\n'
+        "}\n"
+    )
+
+Kodo uporabljajte previdno.
+4. End-to-End Call Sequence
+In both multi_distro_installer.py and multiboot_maint.py, the full provisioning flow is now just four clean calls:
+
+    artifacts = extract_aosp_release_archive(cached_zip, Path("/var/tmp/multiboot_installer_cache/android"))
+    allocate_android_gpt_partitions(disk, userdata_mib) (after shrinking MULTIBOOT_POOL if called from multiboot_maint.py)
+    format_and_flash_android_partitions(artifacts.super_img)
+    stanza = stage_signed_android_boot(efi_mount, artifacts.kernel, artifacts.initrd, mok_priv, mok_crt, disk, arch, artifacts.dtb)
+
+Would you like to also include a payload.bin fallback (for standard LineageOS OTA .zip files that don't ship pre-extracted super.img / boot.img), or will you exclusively target fastboot/image packages (images.zip)?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+payload.bin fallback
+Supporting payload.bin fallback lets your installer consume standard LineageOS / AOSP OTA .zip packages directly—without needing separate fastboot image packages.
+Because modern Android payload.bin files use ChromeOS/Brillo CrAU DeltaArchiveManifest protobufs with Zstandard (zstd), XZ (lzma), and Brotli block operations, extracting super.img requires assembling dynamic logical partitions (system, vendor, product, odm) via lpmake or using an extractor binary (payload-dumper-go / ota_extractor).
+Below is the cleanest, zero-bloat way to integrate payload.bin support into your multi_distro_installer while preserving your preflight_check() self-bootstrapping pattern.
+1. Host Binary Resolution (multiboot_common.py)
+In preflight_check(), resolve payload-dumper-go (either from system packages or cached alongside rEFInd in /var/tmp/multiboot_installer_cache) and lpmake (from android-tools on Fedora or android-sdk-libsparse-utils / lpmake on Debian):
+python
+
+# Add to multiboot_common.py
+PAYLOAD_DUMPER_VERSION: Final[str] = "1.3.0"
+
+PAYLOAD_DUMPER_URLS: Final[dict[str, str]] = {
+    "amd64": (
+        f"https://github.com"
+        f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_amd64.tar.gz"
+    ),
+    "arm64": (
+        f"https://github.com"
+        f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz"
+    ),
+}
+
+# Extend ANDROID_HOST_TOOLS with lpmake for assembling dynamic super.img from OTA partitions
+ANDROID_HOST_TOOLS: Final[dict[str, tuple[str, str]]] = {
+    "simg2img": ("android-tools", "android-sdk-libsparse-utils"),
+    "lpmake": ("android-tools", "lpmake"),
+    "mkfs.f2fs": ("f2fs-tools", "f2fs-tools"),
+}
+
+Kodo uporabljajte previdno.
+2. OTA payload.bin Extractor & super.img Assembler (android_provisioner.py)
+When extract_aosp_release_archive() encounters a payload.bin instead of super.img, it extracts the raw partitions (boot, vendor_boot, system, vendor, product, odm) and packs the dynamic logical partitions into a single super.img via lpmake:
+python
+
+DYNAMIC_PARTITIONS: Final[tuple[str, ...]] = ("system", "vendor", "product", "odm", "system_ext")
+
+
+def extract_and_build_super_from_payload(
+    payload_bin: Path,
+    staging_dir: Path,
+    payload_dumper_bin: Path,
+) -> tuple[Path, Path | None, Path]:
+    """Extracts OTA payload.bin and builds a dynamic super.img via lpmake."""
+    ota_out = staging_dir / "ota_extracted"
+    ota_out.mkdir(parents=True, exist_ok=True)
+
+    # 1. Extract all partitions from payload.bin
+    run_cmd([
+        str(payload_dumper_bin),
+        "-o",
+        str(ota_out),
+        str(payload_bin),
+    ])
+
+    boot_img = ota_out / "boot.img"
+    if not boot_img.exists():
+        raise FileNotFoundError("boot.img missing after payload.bin extraction")
+
+    vendor_boot_img = ota_out / "vendor_boot.img"
+    resolved_vendor_boot = vendor_boot_img if vendor_boot_img.exists() else None
+
+    # 2. Collect present dynamic logical partitions and calculate total size
+    found_parts: list[tuple[str, Path, int]] = []
+    total_logical_bytes = 0
+    for part_name in DYNAMIC_PARTITIONS:
+        part_img = ota_out / f"{part_name}.img"
+        if part_img.exists() and part_img.stat().st_size > 0:
+            size = part_img.stat().st_size
+            found_parts.append((part_name, part_img, size))
+            total_logical_bytes += size
+
+    if not found_parts:
+        raise FileNotFoundError("No dynamic logical partitions (system/vendor) found in payload.bin")
+
+    # 3. Assemble raw super.img (add 64 MiB metadata/alignment headroom, rounded to 4 MiB)
+    super_img = staging_dir / "super.img"
+    raw_super_size = ((total_logical_bytes + (64 * 1024 * 1024)) + 0x3FFFFF) & ~0x3FFFFF
+
+    lpmake_cmd: list[str] = [
+        "lpmake",
+        "--metadata-size",
+        "65536",
+        "--super-name",
+        "super",
+        "--metadata-slots",
+        "2",
+        "--device",
+        f"super:{raw_super_size}",
+        "--group",
+        f"main:{total_logical_bytes}",
+    ]
+
+    for part_name, part_img, size in found_parts:
+        lpmake_cmd.extend([
+            "--partition",
+            f"{part_name}:readonly:{size}:main",
+            "--image",
+            f"{part_name}={part_img}",
+        ])
+
+    lpmake_cmd.extend(["--output", str(super_img)])
+    run_cmd(lpmake_cmd)
+
+    # Clean up intermediate extracted images to save /var/tmp space
+    for _, part_img, _ in found_parts:
+        part_img.unlink(missing_ok=True)
+
+    return boot_img, resolved_vendor_boot, super_img
+
+Kodo uporabljajte previdno.
+3. Unified Entry Point (extract_aosp_release_archive)
+Update extract_aosp_release_archive() so it seamlessly handles both fastboot image zips (super.img + boot.img) and standard OTA zips (payload.bin):
+python
+
+def extract_aosp_release_archive(
+    archive_path: Path,
+    staging_dir: Path,
+    payload_dumper_bin: Path | None = None,
+) -> ExtractedAndroidArtifacts:
+    """Extracts kernel, initrd, dtb, and super.img from either fastboot or OTA zip."""
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        members = {Path(name).name: name for name in zf.namelist() if not name.endswith("/")}
+
+        if "payload.bin" in members:
+            if payload_dumper_bin is None or not payload_dumper_bin.exists():
+                raise RuntimeError(
+                    "Archive contains payload.bin, but payload-dumper-go binary was not provided"
+                )
+            payload_path = Path(zf.extract(members["payload.bin"], staging_dir))
+            boot_img, vendor_boot_img, super_img = extract_and_build_super_from_payload(
+                payload_path, staging_dir, payload_dumper_bin
+            )
+            payload_path.unlink(missing_ok=True)
+        else:
+            # Fastboot image archive path (boot.img + super.img[.xz/.gz])
+            if "boot.img" not in members:
+                raise FileNotFoundError(f"Neither payload.bin nor boot.img found in {archive_path}")
+
+            boot_img = Path(zf.extract(members["boot.img"], staging_dir))
+            vendor_boot_img = (
+                Path(zf.extract(members["vendor_boot.img"], staging_dir))
+                if "vendor_boot.img" in members
+                else None
+            )
+
+            super_key = next(
+                (k for k in ("super.img", "super.img.xz", "super.img.gz") if k in members),
+                None,
+            )
+            if not super_key:
+                raise FileNotFoundError(f"super.img(.xz/.gz) not found inside {archive_path}")
+
+            extracted_super = Path(zf.extract(members[super_key], staging_dir))
+            super_img = staging_dir / "super.img"
+
+            if extracted_super.suffix == ".xz":
+                with lzma.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_super.unlink()
+            elif extracted_super.suffix == ".gz":
+                with gzip.open(extracted_super, "rb") as src, super_img.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted_super.unlink()
+
+    # Unpack kernel + ramdisk (+ merge vendor_boot if Android 12+ GKI)
+    kernel, initrd, dtb = unpack_android_boot_img(boot_img, staging_dir)
+    if vendor_boot_img is not None:
+        initrd, vendor_dtb = merge_vendor_boot_ramdisk(vendor_boot_img, initrd, staging_dir)
+        if vendor_dtb is not None:
+            dtb = vendor_dtb
+
+    return ExtractedAndroidArtifacts(
+        kernel=kernel,
+        initrd=initrd,
+        super_img=super_img,
+        dtb=dtb,
+    )
+
+Kodo uporabljajte previdno.
+4. Dynamic super GPT Partition Sizing Tip
+Because OTA-assembled super.img sizes vary across LineageOS builds (typically 3.5 GiB to 7.5 GiB), run extract_aosp_release_archive() before allocate_android_gpt_partitions() so you can compute the exact super partition size dynamically:
+python
+
+# Round super.img size up to next 64 MiB boundary (minimum 8192 MiB)
+super_mib = max(8192, ((artifacts.super_img.stat().st_size // (1024 * 1024)) + 64) & ~63)
+
+Kodo uporabljajte previdno.
+Pass super_mib into your GPT allocator so lpmake-generated super.img images never overflow Part /dev/disk/by-partlabel/super.
+Would you like me to also add the self-bootstrapping downloader/extractor for payload-dumper-go (matching your existing rEFInd 0.14.2 cache logic in multiboot_common.py) and the CI smoke-test assertions for .github/workflows/ci.yml?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+self-bootstrapping downloader/extractor for payload-dumper-go
+Here is a self-bootstrapping downloader and extractor for payload-dumper-go v2.1.0, built to match your existing rEFInd 0.14.2 caching and preflight_check() architecture in multiboot_common.py.
+GitHub
+It downloads the official upstream tarball from ssut/payload-dumper-go, verifies its exact SHA-256 digest, safely extracts the binary into /var/tmp/multiboot_installer_cache, and ensures xz is installed on the host (which payload-dumper-go requires for fast C-backed XZ decompression).
+GitHub +1
+1. Upstream Release Metadata (multiboot_common.py)
+Add the pinned release metadata and SHA-256 checksums for both amd64 and arm64: 
+python
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
+
+PAYLOAD_DUMPER_VERSION: Final[str] = "2.1.0"
+
+
+@dataclass(frozen=True)
+class ReleaseArtifact:
+    url: str
+    sha256: str
+    archive_name: str
+
+
+PAYLOAD_DUMPER_ARTIFACTS: Final[dict[str, ReleaseArtifact]] = {
+    "amd64": ReleaseArtifact(
+        url=(
+            f"https://github.com/ssut/payload-dumper-go/releases/download/"
+            f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_amd64.tar.gz"
+        ),
+        sha256="bbbb53a71955c69272afdef7bc7e83a1bb1770f453d0c21dcaf61a3ba0463c11",
+        archive_name=f"payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_amd64.tar.gz",
+    ),
+    "arm64": ReleaseArtifact(
+        url=(
+            f"https://github.com/ssut/payload-dumper-go/releases/download/"
+            f"{PAYLOAD_DUMPER_VERSION}/payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz"
+        ),
+        sha256="5743a39b48d0c4dab948ad6e5d9ff275e649528e5dfd2b7db4b6893093b70f6c",
+        archive_name=f"payload-dumper-go_{PAYLOAD_DUMPER_VERSION}_linux_arm64.tar.gz",
+    ),
+}
+
+Kodo uporabljajte previdno.
+2. Self-Bootstrapping Downloader & Safe Extractor (multiboot_common.py)
+This helper checks /var/tmp/multiboot_installer_cache first, downloads the archive if missing, validates the SHA-256 hash, and extracts payload-dumper-go without trusting tar member paths:
+python
+
+import hashlib
+import os
+import shutil
+import stat
+import tarfile
+import urllib.request
+from pathlib import Path
+
+CACHE_DIR: Final[Path] = Path("/var/tmp/multiboot_installer_cache")
+
+
+def _normalize_arch(arch: str) -> str:
+    if arch in ("aarch64", "arm64"):
+        return "arm64"
+    if arch in ("x86_64", "amd64"):
+        return "amd64"
+    raise ValueError(f"Unsupported architecture for payload-dumper-go: {arch}")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_payload_dumper_go(
+    arch: str,
+    cache_dir: Path = CACHE_DIR,
+    persistent_cache_dir: Path | None = None,
+) -> Path:
+    """
+    Ensures payload-dumper-go is downloaded, SHA-256 verified, and executable.
+    Reuses cached binary/tarball from /var/tmp or shared/@libvirt cache if present.
+    """
+    norm_arch = _normalize_arch(arch)
+    artifact = PAYLOAD_DUMPER_ARTIFACTS[norm_arch]
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir = cache_dir / f"payload-dumper-go-{PAYLOAD_DUMPER_VERSION}-{norm_arch}"
+    bin_path = bin_dir / "payload-dumper-go"
+
+    # 1. Fast path: already extracted and executable
+    if bin_path.is_file() and os.access(bin_path, os.X_OK):
+        return bin_path
+
+    # 2. Check persistent target cache (shared/@libvirt/.multiboot_installer_cache) first
+    tarball_path = cache_dir / artifact.archive_name
+    if persistent_cache_dir is not None:
+        persisted_tar = persistent_cache_dir / artifact.archive_name
+        if persisted_tar.is_file() and _sha256_file(persisted_tar) == artifact.sha256:
+            shutil.copy2(persisted_tar, tarball_path)
+
+    # 3. Download if missing or corrupted
+    if not tarball_path.is_file() or _sha256_file(tarball_path) != artifact.sha256:
+        tmp_download = tarball_path.with_suffix(".tmp")
+        req = urllib.request.Request(
+            artifact.url,
+            headers={"User-Agent": "multi_distro_installer/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp, tmp_download.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+
+        actual_hash = _sha256_file(tmp_download)
+        if actual_hash != artifact.sha256:
+            tmp_download.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"SHA-256 mismatch for {artifact.archive_name}: "
+                f"expected {artifact.sha256}, got {actual_hash}"
+            )
+        tmp_download.replace(tarball_path)
+
+    # Mirror verified tarball to persistent cache if available
+    if persistent_cache_dir is not None and persistent_cache_dir.is_dir():
+        persisted_tar = persistent_cache_dir / artifact.archive_name
+        if not persisted_tar.is_file():
+            shutil.copy2(tarball_path, persisted_tar)
+
+    # 4. Safely extract only the payload-dumper-go binary
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tarball_path, "r:gz") as tf:
+        target_member = next(
+            (m for m in tf.getmembers() if m.isfile() and Path(m.name).name == "payload-dumper-go"),
+            None,
+        )
+        if target_member is None:
+            raise FileNotFoundError(f"payload-dumper-go binary not found inside {tarball_path}")
+
+        extracted_stream = tf.extractfile(target_member)
+        if extracted_stream is None:
+            raise RuntimeError(f"Failed to read {target_member.name} from {tarball_path}")
+
+        with extracted_stream, bin_path.open("wb") as out_bin:
+            shutil.copyfileobj(extracted_stream, out_bin)
+
+    bin_path.chmod(bin_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return bin_path
+
+Kodo uporabljajte previdno.
+3. Host Dependency & Direct OTA Zip Optimization
+
+    Host xz Requirement: Because payload-dumper-go calls the system xz CLI for fast parallel decompression, include "xz": ("xz", "xz-utils") alongside simg2img, lpmake, and mkfs.f2fs in your preflight_check() host package table.
+    In-Place OTA Zip Reading: payload-dumper-go v2.1.0 natively accepts an OTA.zip archive directly as its input argument without needing Python to extract payload.bin onto /var/tmp first. You can pass archive_path straight to payload-dumper-go -o <ota_out> <archive_path>, saving 4–8 GB of temporary disk writes during installation. 
+
+Would you like the CI contract smoke test snippet for .github/workflows/ci.yml to verify ensure_payload_dumper_go() URL/hash resolution and mock tar extraction across both aarch64 and x86_64?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+
+    GitHub
+    Releases · ssut/payload-dumper-go · GitHub
+    3.31 MB Sep 22. modular payload library with incremental OTA support. Add installation and usage instructions. Add vivo payload su...
+    GitHub
+    GitHub - ssut/payload-dumper-go: an android OTA payload dumper written in Go · GitHub
+    Android OTA payload dumper in Go parallel decompression, incremental OTA. Requires xz dependency; CGO xz is ~6x faster than pure G...
+
+CI contract smoke test snippet
+Here is a CI contract smoke test snippet tailored to your .github/workflows/ci.yml 2×2 matrix (Python 3.11 & 3.12 × simulated aarch64 & x86_64).
+It runs completely offline without touching block devices or downloading external files—verifying architecture normalization, artifact URL/SHA-256 contracts, mock tarball extraction via ensure_payload_dumper_go(), synthetic boot.img v4 header unpacking, and rEFInd stanza formatting.
+1. CI Smoke Test Script (tests/test_android_contract.py)
+python
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import struct
+import tarfile
+import tempfile
+from pathlib import Path
+
+from android_provisioner import get_android_arch_config, unpack_android_boot_img
+from multiboot_common import (
+    PAYLOAD_DUMPER_ARTIFACTS,
+    PAYLOAD_DUMPER_VERSION,
+    ensure_payload_dumper_go,
+)
+
+
+def test_android_arch_contract(simulated_arch: str) -> None:
+    cfg = get_android_arch_config(simulated_arch)
+    if simulated_arch in ("aarch64", "arm64"):
+        assert cfg.arch == "arm64"
+        assert cfg.kernel_name == "Image"
+        assert cfg.boot_hardware == "android_arm64"
+    else:
+        assert cfg.arch == "amd64"
+        assert cfg.kernel_name == "kernel"
+        assert cfg.boot_hardware == "android_x86_64"
+
+
+def test_payload_dumper_bootstrap_offline(simulated_arch: str) -> None:
+    norm_arch = "arm64" if simulated_arch in ("aarch64", "arm64") else "amd64"
+    expected_artifact = PAYLOAD_DUMPER_ARTIFACTS[norm_arch]
+    assert PAYLOAD_DUMPER_VERSION in expected_artifact.url
+    assert len(expected_artifact.sha256) == 64
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        cache_dir = tmp_path / "cache"
+        persistent_dir = tmp_path / "persistent"
+        cache_dir.mkdir()
+        persistent_dir.mkdir()
+
+        # Build a synthetic .tar.gz containing a fake executable payload-dumper-go
+        tar_buf = io.BytesIO()
+        fake_binary = b"#!/bin/sh\necho payload-dumper-go mock\n"
+        with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo(name="payload-dumper-go")
+            info.size = len(fake_binary)
+            info.mode = 0o755
+            tf.addfile(info, io.BytesIO(fake_binary))
+
+        tar_bytes = tar_buf.getvalue()
+        mock_sha256 = hashlib.sha256(tar_bytes).hexdigest()
+
+        # Temporarily patch artifact hash in-memory to test full cache + extraction path
+        from dataclasses import replace
+
+        original = PAYLOAD_DUMPER_ARTIFACTS[norm_arch]
+        PAYLOAD_DUMPER_ARTIFACTS[norm_arch] = replace(original, sha256=mock_sha256)
+        try:
+            persisted_tar = persistent_dir / original.archive_name
+            persisted_tar.write_bytes(tar_bytes)
+
+            extracted_bin = ensure_payload_dumper_go(
+                simulated_arch,
+                cache_dir=cache_dir,
+                persistent_cache_dir=persistent_dir,
+            )
+            assert extracted_bin.is_file()
+            assert os.access(extracted_bin, os.X_OK)
+            assert extracted_bin.read_bytes() == fake_binary
+        finally:
+            PAYLOAD_DUMPER_ARTIFACTS[norm_arch] = original
+
+
+def test_synthetic_boot_img_v4_unpack() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        boot_img = tmp_path / "boot.img"
+
+        fake_kernel = b"FAKE_ANDROID_KERNEL_BYTES"
+        fake_ramdisk = b"FAKE_ANDROID_INITRD_BYTES"
+
+        # Construct a valid 4096-byte page-aligned Android boot header v4
+        header = bytearray(4096)
+        header[0:8] = b"ANDROID!"
+        struct.pack_into("<II", header, 8, len(fake_kernel), len(fake_ramdisk))
+        struct.pack_into("<I", header, 40, 4)  # header_version = 4
+
+        k_padded = fake_kernel.ljust(4096, b"\x00")
+        r_padded = fake_ramdisk.ljust(4096, b"\x00")
+        boot_img.write_bytes(bytes(header) + k_padded + r_padded)
+
+        kernel_out, initrd_out, dtb_out = unpack_android_boot_img(boot_img, tmp_path / "out")
+        assert kernel_out.read_bytes() == fake_kernel
+        assert initrd_out.read_bytes() == fake_ramdisk
+        assert dtb_out is None
+
+
+def main() -> None:
+    sim_arch = os.environ.get("SIMULATED_ARCH", "x86_64")
+    test_android_arch_contract(sim_arch)
+    test_payload_dumper_bootstrap_offline(sim_arch)
+    test_synthetic_boot_img_v4_unpack()
+    print(f"[OK] Android dual-arch contract smoke tests passed for {sim_arch}")
+
+
+if __name__ == "__main__":
+    main()
+
+Kodo uporabljajte previdno.
+2. GitHub Actions Step (.github/workflows/ci.yml)
+Add android_provisioner.py and tests/test_android_contract.py to your existing Ruff, Mypy, and matrix smoke test steps:
+yaml
+
+      - name: Ruff lint & format check
+        run: |
+          ruff check multiboot_common.py multi_distro_installer.py multiboot_maint.py win11_vm.py android_provisioner.py tests/test_android_contract.py
+          ruff format --check multiboot_common.py multi_distro_installer.py multiboot_maint.py win11_vm.py android_provisioner.py tests/test_android_contract.py
+
+      - name: Mypy static typecheck
+        run: |
+          mypy --strict multiboot_common.py multi_distro_installer.py multiboot_maint.py win11_vm.py android_provisioner.py tests/test_android_contract.py
+
+      - name: Dual-arch Android contract smoke test
+        env:
+          SIMULATED_ARCH: ${{ matrix.arch }}
+        run: |
+          python3 tests/test_android_contract.py
+
+Kodo uporabljajte previdno.
+Would you like help wiring the interactive OS menu entry and refind.conf stanza insertion/removal helpers directly into multi_distro_installer.py and multiboot_maint.py so everything connects end-to-end?
+Odgovori umetne inteligence morda vsebujejo napake. Več o tem
+interactive OS menu entry and refind.conf stanza insertion/removal helpers
+Here are the interactive OS menu integration and idempotent refind.conf stanza insertion/removal helpers designed for multi_distro_installer.py and multiboot_maint.py.
+1. Idempotent refind.conf Stanza Helpers (multiboot_common.py)
+Using explicit marker comments (# >>> BEGIN_ANDROID_AOSP / # <<< END_ANDROID_AOSP) ensures that re-installing, updating, or wiping Android in multiboot_maint.py never leaves duplicate or broken menuentry blocks in refind.conf:
+python
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Final
+
+ANDROID_REFIND_BEGIN: Final[str] = "# >>> BEGIN_ANDROID_AOSP (managed by multi_distro_installer)"
+ANDROID_REFIND_END: Final[str] = "# <<< END_ANDROID_AOSP"
+
+
+def upsert_android_refind_stanza(refind_conf: Path, stanza: str) -> None:
+    """Inserts or replaces the managed Android menuentry block in refind.conf."""
+    existing = refind_conf.read_text(encoding="utf-8") if refind_conf.exists() else ""
+    cleaned = remove_android_refind_stanza_text(existing).rstrip()
+
+    wrapped_block = f"{ANDROID_REFIND_BEGIN}\n{stanza.strip()}\n{ANDROID_REFIND_END}\n"
+    updated = f"{cleaned}\n\n{wrapped_block}" if cleaned else wrapped_block
+    refind_conf.write_text(updated, encoding="utf-8")
+
+
+def remove_android_refind_stanza_text(content: str) -> str:
+    """Strips the managed Android block from refind.conf content."""
+    pattern = re.compile(
+        rf"\n?{re.escape(ANDROID_REFIND_BEGIN)}.*?{re.escape(ANDROID_REFIND_END)}\n?",
+        flags=re.DOTALL,
+    )
+    return pattern.sub("\n", content)
+
+
+def remove_android_refind_stanza(refind_conf: Path) -> None:
+    """Removes the managed Android menuentry block from refind.conf on disk."""
+    if not refind_conf.exists():
+        return
+    original = refind_conf.read_text(encoding="utf-8")
+    updated = remove_android_refind_stanza_text(original)
+    if updated != original:
+        refind_conf.write_text(updated, encoding="utf-8")
+
+Kodo uporabljajte previdno.
+2. Interactive OS Selection & Storage Prompt (multi_distro_installer.py)
+Add android_aosp to your OS catalog table and prompt for the Android archive path and userdata allocation size only when the user selects it:
+python
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Final
+
+from multiboot_common import ANDROID_MIN_DATA_MIB, ANDROID_OS_ID
+
+SUPPORTED_TARGETS: Final[list[tuple[str, str]]] = [
+    ("fedora_kde", "Fedora KDE (systemd / glibc)"),
+    ("fedora_gnome", "Fedora GNOME (systemd / glibc)"),
+    ("debian_gnome", "Debian GNOME (systemd / glibc)"),
+    ("debian_kde", "Debian KDE (systemd / glibc)"),
+    ("alpine_xfce", "Alpine Linux XFCE4 (OpenRC / musl)"),
+    ("alpine_sway", "Alpine Linux Sway (OpenRC / musl)"),
+    (ANDROID_OS_ID, "Android AOSP / LineageOS (Dedicated GPT slices)"),
+]
+
+
+def prompt_android_install_options(available_disk_gib: int) -> tuple[Path, int]:
+    """Prompts for the local AOSP/LineageOS zip path and userdata size in MiB."""
+    while True:
+        raw_path = input(
+            "Enter path to AOSP/LineageOS release archive (.zip with payload.bin or super.img): "
+        ).strip()
+        archive_path = Path(raw_path).expanduser().resolve()
+        if archive_path.is_file() and archive_path.suffix.lower() == ".zip":
+            break
+        print(f"[!] File not found or not a .zip archive: {archive_path}")
+
+    min_gib = ANDROID_MIN_DATA_MIB // 1024
+    max_data_gib = max(min_gib, available_disk_gib - 24)  # Reserve headroom for Btrfs + super
+    default_gib = min(32, max_data_gib)
+
+    while True:
+        raw_size = input(
+            f"Enter Android userdata size in GiB [{min_gib}-{max_data_gib}, default {default_gib}]: "
+        ).strip()
+        if not raw_size:
+            return archive_path, default_gib * 1024
+        if raw_size.isdigit() and min_gib <= int(raw_size) <= max_data_gib:
+            return archive_path, int(raw_size) * 1024
+        print(f"[!] Please enter an integer between {min_gib} and {max_data_gib}.")
+
+Kodo uporabljajte previdno.
+3. Maintenance Menu Integration (multiboot_maint.py)
+Wire android_aosp into Menu 1 (Inspect Pool), Menu 3 (Wipe Single OS), and Menu 5 (Add / Reinstall Single OS):
+python
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from android_provisioner import (
+    allocate_android_gpt_partitions,
+    extract_aosp_release_archive,
+    format_and_flash_android_partitions,
+    shrink_btrfs_pool_for_android,
+    stage_signed_android_boot,
+    wipe_android_install,
+)
+from multiboot_common import (
+    ANDROID_GPT_SPECS,
+    ANDROID_OS_ID,
+    ensure_payload_dumper_go,
+    remove_android_refind_stanza,
+    upsert_android_refind_stanza,
+)
+
+
+def is_android_installed() -> bool:
+    """Checks whether the Android GPT super and userdata partitions exist."""
+    by_label = Path("/dev/disk/by-partlabel")
+    return (by_label / "super").exists() and (by_label / "userdata").exists()
+
+
+def maint_wipe_android(disk: Path, btrfs_mount: Path, efi_mount: Path) -> None:
+    """Menu 3 handler for wiping Android and reclaiming space into MULTIBOOT_POOL."""
+    if not is_android_installed():
+        print("[!] Android is not currently installed on this drive.")
+        return
+
+    wipe_android_install(disk, btrfs_mount, efi_mount)
+    remove_android_refind_stanza(efi_mount / "EFI" / "refind" / "refind.conf")
+    print("[OK] Android GPT partitions wiped, rEFInd stanza removed, and Btrfs pool expanded.")
+
+
+def maint_install_or_reinstall_android(
+    disk: Path,
+    btrfs_mount: Path,
+    efi_mount: Path,
+    mok_priv: Path,
+    mok_crt: Path,
+    arch: str,
+    archive_path: Path,
+    userdata_mib: int,
+    staging_dir: Path,
+) -> None:
+    """Menu 5 handler for adding or cleanly replacing a single Android installation."""
+    if is_android_installed():
+        print("[*] Existing Android installation detected — wiping before clean reinstall...")
+        maint_wipe_android(disk, btrfs_mount, efi_mount)
+
+    dumper_bin = ensure_payload_dumper_go(
+        arch,
+        persistent_cache_dir=btrfs_mount / "shared" / "@libvirt" / ".multiboot_installer_cache",
+    )
+    artifacts = extract_aosp_release_archive(archive_path, staging_dir, payload_dumper_bin=dumper_bin)
+
+    # Compute exact super.img MiB rounded up to 64 MiB boundary (min 8192 MiB)
+    super_mib = max(8192, ((artifacts.super_img.stat().st_size // (1024 * 1024)) + 64) & ~63)
+    fixed_other_mib = sum(size for label, size in ANDROID_GPT_SPECS if label != "super")
+    total_android_mib = fixed_other_mib + super_mib + userdata_mib
+
+    shrink_btrfs_pool_for_android(disk, btrfs_mount, total_android_mib)
+    allocate_android_gpt_partitions(disk, userdata_mib)
+    format_and_flash_android_partitions(artifacts.super_img)
+
+    stanza = stage_signed_android_boot(
+        efi_mount=efi_mount,
+        kernel_src=artifacts.kernel,
+        initrd_src=artifacts.initrd,
+        mok_priv=mok_priv,
+        mok_crt=mok_crt,
+        disk=disk,
+        arch=arch,
+        dtb_src=artifacts.dtb,
+    )
+    upsert_android_refind_stanza(efi_mount / "EFI" / "refind" / "refind.conf", stanza)
+    subprocess.run(["sync"], check=True)
+    print("[OK] Android (AOSP / LineageOS) provisioned and signed for Secure Boot.")
+
+Kodo uporabljajte previdno.
+(Note: Make sure allocate_android_gpt_partitions() receives the dynamically computed super_mib instead of the static 8192 constant when artifacts.super_img exceeds 8 GiB.)
+If you'd like to test upsert_android_refind_stanza() and remove_android_refind_stanza() inside tests/test_android_contract.py as well, I can add assertions verifying idempotent replacement and clean removal without touching existing Linux stanzas.

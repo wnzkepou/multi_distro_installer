@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import platform
 import shutil
@@ -480,7 +481,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Path to a self-built WSA-Next.exe",
     )
     parser.add_argument("--force", action="store_true", help="Replace existing VHDX files and WSL distributions")
+    parser.add_argument("--config-json", type=Path, help="Non-interactive WSL installation configuration")
     return parser.parse_args(argv)
+
+
+def load_wsl_config(config_path: Path) -> dict:
+    if not config_path.is_file():
+        raise FileNotFoundError(f"WSL configuration does not exist: {config_path}")
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid WSL configuration JSON: {exc}") from exc
+    if not isinstance(config, dict):
+        raise ValueError("WSL configuration must be a JSON object")
+    return config
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -490,32 +504,60 @@ def main(argv: Sequence[str] | None = None) -> int:
     if shutil.which("wsl.exe") is None:
         raise RuntimeError("wsl.exe is not available; enable WSL2 and install a helper distribution.")
 
-    distro_ids = select_distro_ids(args.distro)
-    rootfs_by_id = parse_rootfs_map(args.rootfs)
+    config_path = args.config_json
+    config: dict | None = None
+    try:
+        if config_path is not None:
+            config = load_wsl_config(config_path)
+            distro_ids = select_distro_ids(config.get("distro", []))
+            rootfs_by_id = parse_rootfs_map(config.get("rootfs", []))
+            username = config.get("username")
+            password = config.get("password")
+            if not isinstance(username, str) or not username:
+                raise ValueError("WSL configuration requires a username")
+            if not isinstance(password, str) or not password:
+                raise ValueError("WSL configuration requires a password")
+            root = Path(config.get("root", args.root)).expanduser()
+            helper_distro = config.get("helper_distro")
+            android_source = Path(config["android_source"]).expanduser() if config.get("android_source") else None
+            wsa_next_exe = Path(config.get("wsa_next_exe", DEFAULT_WSA_NEXT_EXE)).expanduser()
+            force = config.get("force") is True
+        else:
+            distro_ids = select_distro_ids(args.distro)
+            rootfs_by_id = parse_rootfs_map(args.rootfs)
+            username, password = prompt_credentials(args.username)
+            root = args.root
+            helper_distro = args.helper_distro
+            android_source = args.android_source
+            wsa_next_exe = args.wsa_next_exe
+            force = args.force
+    finally:
+        if config_path is not None:
+            config_path.unlink(missing_ok=True)
+
     host_arch = get_installer_arch_spec()["family"]
     wsa_arch = "x86_64" if host_arch == "amd64" else "arm64"
-    layout = WslLayout.create(args.root.expanduser().resolve())
+    layout = WslLayout.create(root.expanduser().resolve())
     runner = WslCommandRunner()
     linux_distro_ids = [distro_id for distro_id in distro_ids if distro_id != ANDROID_OS_ID]
     if linux_distro_ids:
-        username, password = prompt_credentials(args.username)
         requests = build_requests(linux_distro_ids, rootfs_by_id, username, password)
         print(f"Installing WSL2 distributions for {host_arch}: {', '.join(linux_distro_ids)}")
         installer = WslInstaller(layout, WslStorageManager(runner), WslDistroManager(runner))
-        installer.install(requests, force=args.force)
+        installer.install(requests, force=force)
 
     if ANDROID_OS_ID in distro_ids:
-        if not args.helper_distro:
+        if not helper_distro:
             raise ValueError("--helper-distro is required when --distro android_aosp is selected")
-        if args.android_source is None:
+        if android_source is None:
             raise ValueError("--android-source is required when --distro android_aosp is selected")
         print(f"Installing WSA-Next Android for {wsa_arch}")
         provision_android_wsa(
             layout,
             runner,
-            args.helper_distro,
-            args.android_source,
-            args.wsa_next_exe,
+            helper_distro,
+            android_source,
+            wsa_next_exe,
             wsa_arch,
         )
     print("WSL2 installation complete.")

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import errno
 import getpass
 import hashlib
@@ -213,14 +214,14 @@ def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, cache_arg: 
     )
 
 
-def set_target_passwords(target: Path, username: str, password: str):
+def set_target_passwords(target: Path, username: str, password: str, root_password: str | None = None):
     if username == "root":
         raise ValueError("The initial username cannot be 'root'.")
     shadow_file = target / "etc" / "shadow"
     if shadow_file.is_symlink() or not shadow_file.is_file():
         raise RuntimeError(f"Target shadow password file is missing or invalid: {shadow_file}")
 
-    def hash_password() -> str:
+    def hash_password(password: str) -> str:
         result = subprocess.run(
             ["openssl", "passwd", "-6", "-stdin"],
             check=True,
@@ -233,7 +234,10 @@ def set_target_passwords(target: Path, username: str, password: str):
             raise RuntimeError("OpenSSL did not produce a SHA-512 crypt password hash.")
         return password_hash
 
-    hashes = {"root": hash_password(), username: hash_password()}
+    hashes = {
+        "root": hash_password(root_password if root_password is not None else password),
+        username: hash_password(password),
+    }
     changed = set()
     today = str(int(time.time() // 86400))
     lines = shadow_file.read_text(encoding="utf-8").splitlines()
@@ -738,6 +742,59 @@ def prompt_mok_enrollment_password() -> str:
         print("Passwords did not match or were empty.")
 
 
+def load_install_config(config_path: Path) -> dict:
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Install configuration does not exist: {config_path}")
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid install configuration JSON: {exc}") from exc
+    if not isinstance(config, dict):
+        raise ValueError("Install configuration must be a JSON object")
+    return config
+
+
+def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict, str, bool, bool]:
+    device = config.get("device")
+    target_ids = config.get("targets")
+    if not isinstance(device, str) or not device.startswith("/dev/"):
+        raise ValueError("Install configuration requires a valid /dev target device")
+    if not isinstance(target_ids, list) or not target_ids:
+        raise ValueError("Install configuration requires at least one target")
+    unknown = [target_id for target_id in target_ids if target_id not in {d["id"] for d in DISTROS.values()}]
+    if unknown:
+        raise ValueError(f"Unknown installation targets: {', '.join(unknown)}")
+    selected = [next(distro for distro in DISTROS.values() if distro["id"] == target_id) for target_id in target_ids]
+
+    has_linux = any(distro["type"] != "android" for distro in selected)
+    username = config.get("username")
+    user_password = config.get("user_password")
+    root_password = config.get("root_password")
+    mok_password = config.get("mok_password")
+    if has_linux:
+        if not isinstance(username, str) or not username or username == "root" or not username.isalnum():
+            raise ValueError("Linux installs require a valid initial username")
+        if not isinstance(user_password, str) or not user_password:
+            raise ValueError("Linux installs require a user password")
+        if not isinstance(root_password, str) or not root_password:
+            raise ValueError("Linux installs require a root password")
+    if not isinstance(mok_password, str) or not mok_password:
+        raise ValueError("Install configuration requires a MOK password")
+
+    font_policy = FONT_POLICY_MICROSOFT if config.get("install_ms_fonts") is True else FONT_POLICY_ALTERNATIVES
+    install_rocm = config.get("rocm_runtime") is True
+    install_rocm_dev = install_rocm and config.get("rocm_dev") is True
+    user_cfg = {
+        "username": username or "",
+        "password": user_password or "",
+        "root_password": root_password or "",
+        "mok_password": mok_password,
+        "uid": 1000,
+        "gid": 1000,
+    }
+    return device, selected, user_cfg, font_policy, install_rocm, install_rocm_dev
+
+
 def generate_local_mok() -> dict[str, Path]:
     """Loads existing MOK from cache or running OS (/etc/secureboot-mok), or generates a new one."""
     MOK_DIR.mkdir(parents=True, exist_ok=True)
@@ -780,7 +837,7 @@ def generate_local_mok() -> dict[str, Path]:
     return {"key": mok_key, "crt": mok_crt, "der": mok_der}
 
 
-def check_and_wipe_disk(disk: str):
+def check_and_wipe_disk(disk: str, *, confirmed: bool = False):
     if not Path(disk).is_block_device():
         sys.exit(f"Error: {disk} is not a valid block device.")
 
@@ -841,9 +898,10 @@ def check_and_wipe_disk(disk: str):
     sig = subprocess.run(["wipefs", disk], capture_output=True, text=True)
     if sig.stdout.strip():
         print(f"\nExisting filesystem/partition signatures detected:\n{sig.stdout}")
-    confirm = input(f"\nWARNING: All data on {disk} will be DESTROYED. Type 'WIPE {disk}' to continue: ")
-    if confirm.strip() != f"WIPE {disk}":
-        sys.exit("Aborted by user.")
+    if not confirmed:
+        confirm = input(f"\nWARNING: All data on {disk} will be DESTROYED. Type 'WIPE {disk}' to continue: ")
+        if confirm.strip() != f"WIPE {disk}":
+            sys.exit("Aborted by user.")
 
     for mountpoint in sorted(mountpoints, key=lambda path: len(path.parts), reverse=True):
         run(["umount", str(mountpoint)])
@@ -2230,7 +2288,7 @@ def configure_post_chroot(
                 ["useradd", "-m", "-u", uid, "-g", gid, "-G", f"{admin_group},libvirt,kvm", "-s", "/bin/bash", uname],
             )
             configure_gpu_group_access(target, uname)
-            set_target_passwords(target, uname, passwd)
+            set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
             sudoers_dropin = target / "etc" / "sudoers.d" / f"10-{admin_group}"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
             sudoers_dropin.write_text(f"%{admin_group} ALL=(ALL:ALL) ALL\n")
@@ -2287,7 +2345,7 @@ def configure_post_chroot(
                 ],
             )
             configure_gpu_group_access(target, uname)
-            set_target_passwords(target, uname, passwd)
+            set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
             sudoers_dropin = target / "etc" / "sudoers.d" / "10-wheel"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
             sudoers_dropin.write_text("%wheel ALL=(ALL:ALL) ALL\n")
@@ -3051,7 +3109,7 @@ def setup_refind_and_shim(
 
     if Path("/sys/firmware/efi/efivars").is_dir():
         print("\n--- Queuing Local MOK for UEFI MokManager Enrollment on First Reboot ---")
-        pw = user_cfg["password"]
+        pw = user_cfg.get("mok_password", user_cfg["password"])
         run(["mokutil", "--import", str(mok["der"])], input_text=f"{pw}\n{pw}\n", check=False)
         run(
             [
@@ -3096,43 +3154,79 @@ def install_selected_android(
         maintenance.unmount_all()
 
 
-def main():
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Install Fedora, Debian, Alpine, and Android")
+    parser.add_argument("--config-json", type=Path, help="Non-interactive installation configuration")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None):
     if os.geteuid() != 0:
         sys.exit("Run this installer as root.")
+    args = parse_args(argv)
+    print("[STEP 1/5] Running preflight checks")
     prepare_installer_cache()
     preflight_check()
-    disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
-    selected_distros = select_distros(single_mode=False)
+    config_path = args.config_json
+    config: dict | None = None
+    try:
+        if config_path is not None:
+            config = load_install_config(config_path)
+            disk, selected_distros, user_cfg, font_policy, install_rocm, install_rocm_dev = validate_install_config(
+                config
+            )
+        else:
+            disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
+            selected_distros = select_distros(single_mode=False)
+            font_policy = ""
+            install_rocm = False
+            install_rocm_dev = False
+            user_cfg = {}
+    finally:
+        if config_path is not None:
+            config_path.unlink(missing_ok=True)
+
     linux_distros = [distro for distro in selected_distros if distro["type"] != "android"]
     android_request: AndroidInstallRequest | None = None
     if any(distro["type"] == "android" for distro in selected_distros):
         from multiboot_maint import prepare_android_installation
 
-        android_request = prepare_android_installation()
+        android_source = config.get("android_source") if config else None
+        android_userdata_mib = config.get("android_userdata_gib") if config else None
+        android_request = prepare_android_installation(
+            source_path=Path(android_source).expanduser() if android_source else None,
+            userdata_mib=(int(android_userdata_mib) * 1024 if android_userdata_mib else None),
+        )
         if android_request is None:
             sys.exit("Android preflight failed. The target disk has not been modified.")
 
     if linux_distros:
-        font_policy = select_font_policy()
-        install_rocm, install_rocm_dev = select_rocm_options()
-        user_cfg = prompt_user_config()
+        if config is None:
+            font_policy = select_font_policy()
+            install_rocm, install_rocm_dev = select_rocm_options()
+            user_cfg = prompt_user_config()
     else:
-        font_policy = FONT_POLICY_ALTERNATIVES
-        install_rocm, install_rocm_dev = False, False
-        user_cfg = {"password": prompt_mok_enrollment_password()}
+        if config is None:
+            font_policy = FONT_POLICY_ALTERNATIVES
+            install_rocm, install_rocm_dev = False, False
+            user_cfg = {"password": prompt_mok_enrollment_password()}
 
-    check_and_wipe_disk(disk)
+    print("[STEP 2/5] Preparing target disk")
+    check_and_wipe_disk(disk, confirmed=config is not None)
+    print("[STEP 3/5] Creating GPT partitions and Btrfs pool")
     mok = generate_local_mok()
     p_efi, p_boot, p_btrfs = create_partitions(disk)
     create_btrfs_subvolumes(p_btrfs, selected_distros)
     boot_entries = []
 
+    print("[STEP 4/5] Bootstrapping selected Linux distributions")
     for distro in linux_distros:
         entry = bootstrap_distro(
             p_efi, p_boot, p_btrfs, distro, user_cfg, mok, font_policy, install_rocm, install_rocm_dev
         )
         boot_entries.append(entry)
 
+    print("[STEP 5/5] Installing Secure Boot entries")
     setup_refind_and_shim(disk, p_efi, p_boot, p_btrfs, boot_entries, mok, user_cfg)
     if android_request is not None:
         install_selected_android(p_efi, p_btrfs, android_request, mok)

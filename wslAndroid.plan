@@ -1,0 +1,1140 @@
+android as wsl
+You 'cannot' install Android natively inside Windows Subsystem for Linux (WSL) because Android relies on a heavily modified userspace and custom kernel components rather than a standard Linux distribution. Instead, running Android on Windows works just like WSL through a dedicated compatibility layer called Windows Subsystem for Android
+(WSA), or through open-source revivals like WSA-Next.
+Reddit·r/bashonubuntuonwindows +2
+Depending on what you are trying to accomplish, there are three main ways to run or build for Android alongside WSL on Windows.
+1. Run Android Apps Natively on Windows (WSA & WSA-Next)
+Windows Subsystem for Android
+is the direct Android equivalent of WSL, using Hyper-V and the Virtual Machine Platform to run Android apps directly in Windows. 
+
+    Official WSA Status. Microsoft officially discontinued support for the built-in Windows Subsystem for Android and removed the Amazon Appstore integration on March 5, 2025.
+    Community Revivals (WSA-Next). Open-source projects like WSA-Next on GitHub
+    replace the discontinued Microsoft images with Android 15, Google Play Store support, and a newer WSL-based Linux kernel.
+    Setup Requirements. Installing community WSA builds requires enabling Virtual Machine Platform and Hyper-V in Windows features, then running the project's installer or PowerShell script.
+    GitHub +5
+
+2. Run Android Inside an Existing WSL2 Distro (Waydroid / Anbox)
+If you specifically want Android running inside a WSL2 Linux environment (such as Ubuntu), you must use a container-based translation layer. 
+
+    Container Approach. Tools like Waydroid or Anbox run a full Android system inside a Linux container using LXC.
+    Technical Hurdles. Standard WSL2 kernels lack specific Android kernel modules (such as binder and ashmem), meaning you have to compile a custom WSL2 kernel and configure a Wayland display server to make it work. 
+
+3. Develop Android Apps Inside WSL2
+If your goal is software development, running Android Studio and the Android SDK inside WSL2 is a well-supported workflow.
+LinkedIn·Brian Chu
+
+    Fast Builds. Running Gradle builds and Linux toolchains inside WSL2 offers better file I/O performance than running them on the Windows host.
+    Hardware & Emulator Debugging. You can attach physical Android devices directly to WSL2 using usbipd-win, or connect WSL's adb client to an Android emulator running on the Windows host over TCP/IP.
+    hashnode.com +1
+
+If you'd like specific setup steps, let me know:
+
+    Whether you want to run Android apps on Windows or set up a development environment in WSL2
+    Which version of Windows (Windows 10 or 11) you are using
+
+I can walk you through the exact installation commands.
+AI responses may include mistakes. Learn more
++6
+
+    Reddit·r/bashonubuntuonwindows
+    Can you install Android in WSL either natively or on top of a ...
+    November 8, 2019 — Installing Android natively or on top of a WSL Ubuntu installation is not directly possible due to Android's significant deviation...
+    How-To Geek
+    How I run Android apps on Windows and why you would want to
+    January 6, 2026 — Windows Subsystem for Android (WSA): Compatibility layer running Android apps natively on Windows; Enable virtualization, Hyper-V,
+    GitHub
+    GitHub - wesmar/wsa-next
+    10 Dec 2026 — WSA-Next replaces the Android system, system_ext, product images and the Linux 6.18.64.1 LTS kernel (built from Microsoft's linux-
+
+I want to incorporate parts of https://github.com/wesmar/wsa-next to https://github.com/wnzkepou/multi_distro_installer so at least some Android parts of the project could be used on wsl subsystem.
+To make the Android functionality of multi_distro_installer work on a Windows host alongside WSL2, you need to bridge two completely different virtualization architectures.
+In your current project (multi_distro_installer), android_provisioner.py targets bare-metal UEFI boot by carving GPT partitions, formatting f2fs/ext4 filesystems, and signing a UEFI-stub kernel for rEFInd. Meanwhile, wsl_multi_distro_installer.py runs on Windows PowerShell/Python and imports Linux distributions into separate ext4 VHDX disks using Hyper-V and WSL2. 
+Because WSL2 cannot directly boot an Android UEFI kernel, the cleanest integration is to bring WSA-Next's Windows-host orchestration and VHDX conversion logic into your wsl_multi_distro_installer.py and wsl_maint.py workflows.
+1. Architectural Strategy: How They Fit Together
+Instead of trying to boot android_aosp inside a Linux WSL2 distro, treat Android on Windows as a sibling WSA-Next subsystem managed by your Python CLI tools.
+
+    Shared Storage Bridge. Your wsl_multi_distro_installer.py already creates shared projects.vhdx, containers.vhdx, and libvirt.vhdx disks and attaches them to WSL2. WSA-Next supports mounting arbitrary Windows folders into Android at /sdcard/PC/<name> via Windows' Plan9 file server (vp9fs.dll—the exact same drvfs server WSL2 uses). You can map a shared Windows host folder (or a Windows-mounted VHDX) into both your WSL2 distros and WSA-Next so they share build artifacts and APKs seamlessly. 
+    Host-Side Orchestration. Both wsl_multi_distro_installer.py and WSA-Next.exe run natively on the Windows host with administrator/Hyper-V privileges. Your Python scripts can directly invoke WSA-Next.exe CLI subcommands to provision, configure, and manage Android alongside your WSL2 distros. 
+
+2. Specific Parts of wsa-next to Incorporate
+A. Wrap WSA-Next.exe CLI in wsl_multi_distro_installer.py and wsl_maint.py
+WSA-Next.exe exposes a full CLI that mirrors everything its GUI does. You can add --distro android_aosp support to wsl_multi_distro_installer.py that delegates to WSA-Next.exe instead of wsl.exe --import: 
+
+    Provisioning (wsl_multi_distro_installer.py): Download or locate WSA-Next.exe (or WSA-Next.zip portable) and execute WSA-Next.exe install --dir <root>\android_aosp --yes (or --source <local_manifest_url> if deploying your own custom AOSP build). 
+    Lifecycle & Maintenance (wsl_maint.py): Map your existing wsl_maint.py commands (list, export, mount, unmount, remove) to WSA-Next.exe equivalents when targeting android_aosp:
+        status -> WSA-Next.exe status
+        export -> WSA-Next.exe backup <folder> (copies userdata and metadata VHDX disks)
+        mount / unmount -> WSA-Next.exe android-drive on|off (exposes Android's /sdcard as drive Z: in Windows) and WSA-Next.exe stop (shuts down the Hyper-V VM)
+        remove -> WSA-Next.exe uninstall --all --yes 
+
+B. Port Image Packaging & VHDX Conversion (android/tools/package-release.sh & build.sh)
+In your android_provisioner.py, you already extract boot.img and super.img from LineageOS/AOSP directories, fastboot ZIPs, or payload.bin OTAs. To use custom AOSP/LineageOS images with WSA on Windows, they cannot be raw GPT partitions; they must be formatted as dynamic VHDX files matching WSA's SCSI layout (system.vhdx, system_ext.vhdx, product.vhdx). 
+
+    Borrow the VHDX Generation Logic: Inspect android/tools/build.sh and android/tools/package-release.sh in wsa-next. They convert ext4 partition images into dynamic VHDX files (avoiding qemu-img fixed VHDX bloat) and generate a manifest.json with SHA-256 hashes.
+    Custom Source Deployment: Note that an official signed WSA-Next.exe refuses unsigned custom manifests, whereas WSA-Next.exe built from src/ installs custom local manifests (with a warning). If you want users to supply custom LineageOS/AOSP images in WSL2, you can use a helper WSL2 distro (just like wsl_multi_distro_installer.py already does to format VHDXs) to unpack super.img, convert system/system_ext/product into dynamic VHDXs, generate manifest.json, and point a self-built WSA-Next.exe to http://localhost/wsa-next/manifest.json. 
+
+C. Share Folders & ADB Between WSL2 Distros and Android
+Once WSA-Next is installed on the Windows host alongside your WSL2 distros, you can wire them together automatically during WSL2 distro configuration in wsl_multi_distro_installer.py:
+
+    Cross-Environment File Sharing: Run WSA-Next.exe windows-folders add <Windows_Shared_Projects_Path>. Android apps (or Termux inside WSA-Next) will immediately see your WSL2 shared projects folder under /sdcard/PC/<name>.
+    WSL2-to-Android ADB Bridge: Enable developer mode via WSA-Next.exe developer-mode on. WSA-Next relays ADB strictly on 127.0.0.1:58526. Inside your WSL2 distros (when mirrored networking is enabled in .wslconfig, or via the Windows host IP), adb connect 127.0.0.1:58526 lets your Fedora, Debian, or Alpine WSL2 environments deploy and debug APKs directly into WSA-Next. 
+
+3. Important Caveats to Keep in Mind
+
+    Generic GSI/LineageOS Images vs. WSA Vendor Partition: WSA relies on Microsoft's Android 13 vendor.vhdx (containing Windows HALs, rcmsvc, and gfxstream). A generic LineageOS or AOSP system.img designed for bare-metal PCs (which your android_provisioner.py currently accepts) will not boot in WSA without WSA's fstab.2.windows, SELinux policy mappings, and SurfaceFlinger/HWC patches. Therefore, for WSL2/Windows hosts, using WSA-Next's prebuilt AOSP 15 releases (or building with wsa-next's AOSP patches) is much more reliable than feeding arbitrary bare-metal Android ISOs/ZIPs.
+    Architecture Matching: Both projects support x86_64 (amd64) and arm64. Your multiboot_common.py architecture detection can automatically fetch WSA-Next.msi for amd64 or WSA-Next-arm64.msi for arm64. 
+
+If you'd like to start implementing this, let me know which direction you prefer:
+Option 1 (Recommended): Adding android_aosp support to wsl_multi_distro_installer.py and wsl_maint.py as a Python wrapper around WSA-Next.exe (handling installation, backups, Z: drive mounting, and WSL2 folder/ADB bridging)
+Option 2: Building a WSL2-based VHDX image converter modeled after wsa-next's package-release.sh to package custom AOSP builds
+I can draft the Python integration code and contract tests for your repository.
+AI responses may include mistakes. Learn more
++26
+
+    github.com
+    GitHub - wnzkepou/multi_distro_installer · GitHub
+    Android uses dedicated GPT partitions carved from the Btrfs pool (not a Linux subvolume); its architecture-matched UEFI-stub kerne...
+    github.com
+    GitHub - wnzkepou/multi_distro_installer · GitHub
+    WSL2 Multi-Distro Storage ( wsl_multi_distro_installer.py ): Imports Fedora, Debian, and Alpine rootfs archives into separate ext4...
+    github.com
+    GitHub - wnzkepou/multi_distro_installer · GitHub
+    Shared projects, containers, and libvirt disks are created as dynamically expanding VHDX files
+
+Option 2: Building a WSL2-based VHDX image converter modeled after wsa-next's package-release.sh to package custom AOSP builds
+To build a WSL2-based VHDX image converter modeled after wsa-next's package-release.sh, we first need to see the exact implementation details of wsa-next's android/tools/package-release.sh and android/tools/build.sh (how it converts ext4 images to dynamic VHDXs, compresses them with zstd, and structures manifest.json), as well as how wnzkepou/multi_distro_installer structures its existing WSL2 and Android code (wsl_multi_distro_installer.py, wsl_maint.py, android_provisioner.py).
+Let's fetch the exact source files from both GitHub repositories in parallel so our design and code match both projects accurately.
+To build a WSL2-based VHDX image converter modeled after wsa-next's package-release.sh, you can add a dedicated packager module (for example, wsa_vhdx_packager.py) to multi_distro_installer. 
+This module uses your existing WSL2 helper distro to unpack AOSP/LineageOS images, convert raw ext4 partition images into dynamic VHDX disks, compress them with zstd, and emit a manifest.json compatible with WSA-Next.exe. 
+1. How wsa-next Packages Images (package-release.sh Architecture)
+Based on wsa-next's specification, WSA-Next.exe expects releases to follow a strict layout:
+
+    Partition Mapping: WSA attaches three dynamic VHDX disks from the Android build alongside Microsoft's vendor.vhdx (system.vhdx on SCSI 0:0:0:0, system_ext.vhdx on 0:0:0:2, and product.vhdx on 0:0:0:3).
+    Dynamic VHDX Requirement: Partition images must be converted to dynamic VHDX files using qemu-img convert -f raw -O vhdx -o subformat=dynamic. Fixed VHDXs generated by qemu-img either double in size due to block_state_zero=on or fail to attach in Windows Hyper-V when block_state_zero=off.
+    Vendor Cleanup & Caching: If you repackage Microsoft's vendor.vhdx, package-release.sh uses debugfs to delete init.windows_x86_64.rc.backup so Android's init does not execute early-init actions twice. It also caches converted VHDX files by input SHA-256 because qemu-img embeds a new random VHDX GUID on every run.
+    Compression & Manifest: Each component is compressed as a single zstd stream with long-distance matching (zstd --long=31 -19). The generated manifest.json records both the packed (.zst) and unpacked (.vhdx) sizes and SHA-256 hashes so WSA-Next.exe can verify integrity and skip unchanged files.
+    GitHub +5
+
+2. Implementation: wsa_vhdx_packager.py
+You can place this module directly alongside android_provisioner.py and wsl_multi_distro_installer.py. It reuses your existing sparse-image extraction concepts (handling raw .img, sparse super.img, or an AOSP out/target/product/... directory) and outputs a local HTTP-servable release directory. 
+python
+
+#!/usr/bin/env python3
+"""WSL2-based VHDX image converter and release packager modeled after wsa-next."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+REQUIRED_PARTITIONS = ("system", "system_ext", "product")
+OPTIONAL_COMPONENTS = ("vendor", "kernel", "initrd")
+
+
+@dataclass(frozen=True)
+class ComponentArtifact:
+    name: str
+    unpacked_filename: str
+    packed_filename: str
+    unpacked_size: int
+    unpacked_sha256: str
+    packed_size: int
+    packed_sha256: str
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_tools(tools: list[str]) -> None:
+    missing = [tool for tool in tools if shutil.which(tool) is None]
+    if missing:
+        raise RuntimeError(f"Missing required WSL2 packaging tools: {', '.join(missing)}")
+
+
+def is_sparse_image(img_path: Path) -> bool:
+    with img_path.open("rb") as handle:
+        return handle.read(4) == b"\x3a\xff\x26\xed"
+
+
+def extract_super_image(super_img: Path, work_dir: Path) -> dict[str, Path]:
+    """Unsparse super.img if needed and extract logical partitions with lpunpack."""
+    ensure_tools(["lpunpack"])
+    raw_super = super_img
+    if is_sparse_image(super_img):
+        ensure_tools(["simg2img"])
+        raw_super = work_dir / "super.raw.img"
+        subprocess.run(["simg2img", str(super_img), str(raw_super)], check=True)
+
+    unpack_dir = work_dir / "super_unpacked"
+    unpack_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["lpunpack", str(raw_super), str(unpack_dir)], check=True)
+
+    extracted: dict[str, Path] = {}
+    for part in REQUIRED_PARTITIONS:
+        # Handle both non-A/B (system.img) and A/B slot naming (system_a.img)
+        candidates = [unpack_dir / f"{part}.img", unpack_dir / f"{part}_a.img"]
+        match = next((p for p in candidates if p.is_file() and p.stat().st_size > 0), None)
+        if not match:
+            raise FileNotFoundError(f"Partition '{part}' not found inside {super_img.name}")
+        extracted[part] = match
+    return extracted
+
+
+def clean_vendor_image(raw_vendor: Path, work_dir: Path) -> Path:
+    """Remove duplicate init.windows_x86_64.rc.backup from vendor.img via debugfs."""
+    ensure_tools(["debugfs"])
+    cleaned = work_dir / "vendor.cleaned.img"
+    shutil.copy2(raw_vendor, cleaned)
+    subprocess.run(
+        ["debugfs", "-w", "-R", "rm init.windows_x86_64.rc.backup", str(cleaned)],
+        check=False,  # Safe if the backup file is already absent
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return cleaned
+
+
+def convert_to_dynamic_vhdx(raw_img: Path, out_vhdx: Path, cache_dir: Path) -> Path:
+    """Convert raw ext4 image to dynamic VHDX, caching by input SHA-256 to preserve GUIDs."""
+    ensure_tools(["qemu-img"])
+    input_hash = sha256_file(raw_img)
+    cached_vhdx = cache_dir / f"{raw_img.stem}-{input_hash[:16]}.vhdx"
+
+    if not cached_vhdx.is_file():
+        tmp_vhdx = cache_dir / f"{raw_img.stem}-{input_hash[:16]}.tmp.vhdx"
+        subprocess.run(
+            [
+                "qemu-img",
+                "convert",
+                "-f",
+                "raw",
+                "-O",
+                "vhdx",
+                "-o",
+                "subformat=dynamic",
+                str(raw_img),
+                str(tmp_vhdx),
+            ],
+            check=True,
+        )
+        tmp_vhdx.replace(cached_vhdx)
+
+    shutil.copy2(cached_vhdx, out_vhdx)
+    return out_vhdx
+
+
+def compress_zstd_long(src_file: Path, dst_zst: Path, level: int = 19) -> None:
+    """Compress component using zstd --long=31 matching WSA-Next's streaming decoder."""
+    ensure_tools(["zstd"])
+    subprocess.run(
+        ["zstd", f"-{level}", "--long=31", "-T0", "-f", str(src_file), "-o", str(dst_zst)],
+        check=True,
+    )
+
+
+def package_wsa_release(
+    source_dir: Path,
+    output_dir: Path,
+    cache_dir: Path,
+    arch: str = "x86_64",
+    version: str | None = None,
+    zstd_level: int = 19,
+) -> Path:
+    """Build dynamic VHDXs, zstd archives, and manifest.json from an AOSP image directory."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    release_version = version or datetime.now(timezone.utc).strftime("15.0.%Y%m%d.%H%M")
+    artifacts: list[ComponentArtifact] = []
+
+    with tempfile.TemporaryDirectory(prefix="wsa_vhdx_pkg_") as tmp:
+        work_dir = Path(tmp)
+        partition_imgs: dict[str, Path] = {}
+
+        super_img = source_dir / "super.img"
+        if super_img.is_file():
+            partition_imgs.update(extract_super_image(super_img, work_dir))
+        else:
+            for part in REQUIRED_PARTITIONS:
+                candidate = source_dir / f"{part}.img"
+                if not candidate.is_file():
+                    raise FileNotFoundError(f"Missing {candidate} and no super.img provided.")
+                if is_sparse_image(candidate):
+                    ensure_tools(["simg2img"])
+                    raw_part = work_dir / f"{part}.raw.img"
+                    subprocess.run(["simg2img", str(candidate), str(raw_part)], check=True)
+                    partition_imgs[part] = raw_part
+                else:
+                    partition_imgs[part] = candidate
+
+        # Optional vendor.img cleanup
+        vendor_img = source_dir / "vendor.img"
+        if vendor_img.is_file():
+            raw_vendor = vendor_img
+            if is_sparse_image(vendor_img):
+                ensure_tools(["simg2img"])
+                raw_vendor = work_dir / "vendor.raw.img"
+                subprocess.run(["simg2img", str(vendor_img), str(raw_vendor)], check=True)
+            partition_imgs["vendor"] = clean_vendor_image(raw_vendor, work_dir)
+
+        # Convert all ext4 partitions to dynamic VHDX and compress
+        for name, raw_img in partition_imgs.items():
+            unpacked_name = f"{name}.vhdx"
+            vhdx_path = work_dir / unpacked_name
+            convert_to_dynamic_vhdx(raw_img, vhdx_path, cache_dir)
+
+            unpacked_hash = sha256_file(vhdx_path)
+            unpacked_size = vhdx_path.stat().st_size
+
+            packed_name = f"{name}-{unpacked_hash[:12]}.vhdx.zst"
+            packed_path = output_dir / packed_name
+            if not packed_path.is_file():
+                compress_zstd_long(vhdx_path, packed_path, level=zstd_level)
+
+            artifacts.append(
+                ComponentArtifact(
+                    name=name,
+                    unpacked_filename=unpacked_name,
+                    packed_filename=packed_name,
+                    unpacked_size=unpacked_size,
+                    unpacked_sha256=unpacked_hash,
+                    packed_size=packed_path.stat().st_size,
+                    packed_sha256=sha256_file(packed_path),
+                )
+            )
+
+        # Package optional raw boot artifacts (kernel, initrd)
+        for raw_name in ("kernel", "initrd"):
+            src_blob = source_dir / raw_name
+            if src_blob.is_file():
+                unpacked_hash = sha256_file(src_blob)
+                packed_name = f"{raw_name}-{unpacked_hash[:12]}.zst"
+                packed_path = output_dir / packed_name
+                if not packed_path.is_file():
+                    compress_zstd_long(src_blob, packed_path, level=zstd_level)
+
+                artifacts.append(
+                    ComponentArtifact(
+                        name=raw_name,
+                        unpacked_filename=raw_name,
+                        packed_filename=packed_name,
+                        unpacked_size=src_blob.stat().st_size,
+                        unpacked_sha256=unpacked_hash,
+                        packed_size=packed_path.stat().st_size,
+                        packed_sha256=sha256_file(packed_path),
+                    )
+                )
+
+    manifest = {
+        "version": release_version,
+        "arch": arch,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "components": {
+            item.name: {
+                "file": item.unpacked_filename,
+                "size": item.unpacked_size,
+                "sha256": item.unpacked_sha256,
+                "archive": item.packed_filename,
+                "archive_size": item.packed_size,
+                "archive_sha256": item.packed_sha256,
+            }
+            for item in artifacts
+        },
+    }
+
+    manifest_path = output_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Package AOSP images into WSA-Next VHDX releases.")
+    parser.add_argument("--source-dir", type=Path, required=True, help="Directory with .img or super.img")
+    parser.add_argument("--output-dir", type=Path, required=True, help="Output directory for .zst and manifest.json")
+    parser.add_argument("--cache-dir", type=Path, default=Path("/var/tmp/wsa_vhdx_cache"))
+    parser.add_argument("--arch", choices=("x86_64", "arm64"), default="x86_64")
+    parser.add_argument("--version", type=str, default=None)
+    parser.add_argument("--zstd-level", type=int, default=19)
+    args = parser.parse_args()
+
+    manifest = package_wsa_release(
+        source_dir=args.source_dir,
+        output_dir=args.output_dir,
+        cache_dir=args.cache_dir,
+        arch=args.arch,
+        version=args.version,
+        zstd_level=args.zstd_level,
+    )
+    print(f"Generated WSA release manifest: {manifest}")
+
+
+if __name__ == "__main__":
+    main()
+
+Use code with caution.
+3. Integrating into multi_distro_installer
+To tie this into your existing repository structure and CI matrix:
+
+    WSL2 Helper Execution (wsl_multi_distro_installer.py):
+        Just as wsl_multi_distro_installer.py uses a helper WSL2 distro to format ext4 VHDXs, invoke wsl.exe -d <helper_distro> -- python3 /mnt/c/.../wsa_vhdx_packager.py --source-dir ... --output-dir ... from Windows.
+        Ensure the helper distro has qemu-utils, zstd, e2fsprogs (debugfs), and android-sdk-libsparse-utils (simg2img, lpunpack) installed. 
+    Local HTTP Release Server (http://localhost/wsa-next/manifest.json):
+        WSA-Next.exe accepts plain HTTP for localhost sources. Your Windows installer can spin up a lightweight http.server supporting HTTP Range requests (which WinHTTP uses for resumable downloads) pointing at output_dir, and invoke: 
+        powershell
+
+        WSA-Next.exe install --source http://127.0.0 --yes
+
+        Use code with caution.
+    Publisher Signature Constraint:
+        Official WSA-Next.exe binaries verify manifest.cat against Certum root keys and refuse unsigned releases. To install custom AOSP builds packaged by wsa_vhdx_packager.py, compile WSA-Next.exe from wesmar/wsa-next/src/ using build.ps1 (which permits unsigned local releases with a warning). 
+    Contract Tests (tests/test_wsa_vhdx_packager.py):
+        Mirror tests/test_android_provisioner.py and tests/test_wsl.py by mocking subprocess.run to assert that qemu-img convert receives -O vhdx -o subformat=dynamic, zstd receives --long=31, and manifest.json records matching packed/unpacked SHA-256 digests without requiring real multi-gigabyte images in GitHub Actions.
+
+Would you like me to draft the matching tests/test_wsa_vhdx_packager.py contract test suite (compatible with your Ruff and Mypy CI matrix) or the Python HTTP range-request server + WSA-Next.exe orchestration snippet for wsl_multi_distro_installer.py?
+AI responses may include mistakes. Learn more
++10
+
+    GitHub
+    Under the hood of WSA-Next - hardware, workflows ...
+    December 5, 2026 — # wesmar 11 hours ago Maintainer Some notes from the author before the holidays. The plan was a St. Nicholas Day surprise with eve...
+    github.com
+    GitHub - wesmar/wsa-next: WSA-Next: Android 15 for WSA on Windows 11, Windows 10 and ARM64, built from AOSP with Google Play and Linux 6.18. C++23 installer, Bluetooth, Windows Hello fingerprint, SIM/SMS/MMS, root via Windows Hello or optional Magisk, Vulkan 1.2, keymapper, ARM64 ndk_translation. Free, MIT, Certum-signed. · GitHub
+    Release: android/tools/package-release.sh compresses the components
+    github.com
+    GitHub - wesmar/wsa-next: WSA-Next: Android 15 for WSA on Windows 11, Windows 10 and ARM64, built from AOSP with Google Play and Linux 6.18. C++23 installer, Bluetooth, Windows Hello fingerprint, SIM/SMS/MMS, root via Windows Hello or optional Magisk, Vulkan 1.2, keymapper, ARM64 ndk_translation. Free, MIT, Certum-signed. · GitHub
+    manifest.json from GitHub Releases, the
+
+Python HTTP range-request server + WSA-Next.exe orchestration snippet
+To complete the Windows-side orchestration for wsl_multi_distro_installer.py, you need an ephemeral HTTP server that supports HTTP Range requests and serves .zst and .cat files cleanly.
+As noted in wsa-next's installer documentation, WSA-Next.exe downloads components via WinHTTP using HTTP byte-range requests (so interrupted transfers can resume) and explicitly permits plain HTTP when the host is localhost or 127.0.0.1. Standard Python http.server.SimpleHTTPRequestHandler does not implement 206 Partial Content responses out of the box, so adding a small range-capable handler ensures WinHTTP downloads work reliably.
+1. Windows Host Orchestrator (wsa_host_orchestrator.py)
+You can place this module in multi_distro_installer and import it inside wsl_multi_distro_installer.py when --distro android_aosp is selected.
+python
+
+#!/usr/bin/env python3
+"""Local HTTP Range server and WSA-Next.exe CLI orchestrator for Windows hosts."""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import http.server
+import os
+import re
+import socketserver
+import subprocess
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+RANGE_HEADER_RE = re.compile(r"^bytes=(\d+)-(\d*)$")
+
+
+class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    """HTTP request handler supporting RFC 7233 single-range requests for WinHTTP."""
+
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".zst": "application/zstd",
+        ".cat": "application/vnd.ms-pki.seccat",
+        ".json": "application/json",
+        ".msi": "application/x-msi",
+    }
+
+    def send_head(self):  # type: ignore[override]
+        path = Path(self.translate_path(self.path))
+        if not path.is_file():
+            return super().send_head()
+
+        range_header = self.headers.get("Range")
+        if not range_header:
+            return super().send_head()
+
+        match = RANGE_HEADER_RE.match(range_header.strip())
+        if not match:
+            self.send_error(416, "Requested Range Not Satisfiable")
+            return None
+
+        file_size = path.stat().st_size
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) else file_size - 1
+
+        if start >= file_size or end >= file_size or start > end:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{file_size}")
+            self.end_headers()
+            return None
+
+        length = end - start + 1
+        handle = path.open("rb")
+        handle.seek(start)
+
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(str(path)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+
+        self._range_remaining = length
+        return handle
+
+    def copyfile(self, source, outputfile) -> None:  # type: ignore[override]
+        remaining = getattr(self, "_range_remaining", None)
+        if remaining is None:
+            super().copyfile(source, outputfile)
+            return
+
+        bufsize = 64 * 1024
+        while remaining > 0:
+            chunk = source.read(min(bufsize, remaining))
+            if not chunk:
+                break
+            outputfile.write(chunk)
+            remaining -= len(chunk)
+
+    def log_message(self, format: str, *args: object) -> None:
+        # Suppress noisy per-chunk WinHTTP logs during installation
+        return
+
+
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+
+@contextlib.contextmanager
+def serve_wsa_release(release_dir: Path, host: str = "127.0.0.1", port: int = 0) -> Iterator[str]:
+    """Serve a packaged WSA-Next release directory over localhost with Range support."""
+    if not (release_dir / "manifest.json").is_file():
+        raise FileNotFoundError(f"manifest.json not found in {release_dir}")
+
+    handler = functools.partial(RangeHTTPRequestHandler, directory=str(release_dir))
+    server = ThreadedHTTPServer((host, port), handler)
+    bound_port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        yield f"http://{host}:{bound_port}/manifest.json"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def install_wsa_from_release(
+    wsa_next_exe: Path,
+    release_dir: Path,
+    install_dir: Path,
+    shared_projects_dir: Path | None = None,
+    enable_adb: bool = True,
+) -> None:
+    """Serve local release artifacts and invoke WSA-Next.exe to install and bridge with WSL2."""
+    if not wsa_next_exe.is_file():
+        raise FileNotFoundError(f"WSA-Next.exe not found at {wsa_next_exe}")
+
+    with serve_wsa_release(release_dir) as manifest_url:
+        subprocess.run(
+            [
+                str(wsa_next_exe),
+                "install",
+                "--source",
+                manifest_url,
+                "--dir",
+                str(install_dir),
+                "--yes",
+            ],
+            check=True,
+        )
+
+    # Bridge WSL2 shared projects folder into Android at /sdcard/PC/<folder_name>
+    if shared_projects_dir is not None and shared_projects_dir.exists():
+        subprocess.run(
+            [
+                str(wsa_next_exe),
+                "windows-folders",
+                "add",
+                str(shared_projects_dir.resolve()),
+            ],
+            check=True,
+        )
+
+    # Expose ADB strictly on 127.0.0.1:58526 for WSL2 distros
+    if enable_adb:
+        subprocess.run([str(wsa_next_exe), "developer-mode", "on"], check=True)
+
+
+def run_wsa_maint_action(wsa_next_exe: Path, action: str, target_dir: Path | None = None) -> None:
+    """Map wsl_maint.py lifecycle operations to WSA-Next.exe subcommands."""
+    if action == "status":
+        subprocess.run([str(wsa_next_exe), "status"], check=True)
+    elif action == "mount":
+        subprocess.run([str(wsa_next_exe), "android-drive", "on"], check=True)
+    elif action == "unmount":
+        subprocess.run([str(wsa_next_exe), "android-drive", "off"], check=True)
+        subprocess.run([str(wsa_next_exe), "stop"], check=True)
+    elif action == "export":
+        if target_dir is None:
+            raise ValueError("target_dir is required for 'export' backup")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run([str(wsa_next_exe), "backup", str(target_dir)], check=True)
+    elif action == "remove":
+        subprocess.run([str(wsa_next_exe), "uninstall", "--all", "--yes"], check=True)
+    else:
+        raise ValueError(f"Unsupported WSA maintenance action: {action}")
+
+Use code with caution.
+2. End-to-End Flow in wsl_multi_distro_installer.py
+When a user selects --distro android_aosp on Windows, wsl_multi_distro_installer.py executes the WSL2 packager and Windows orchestrator in sequence:
+
+    Convert Paths (wslpath): Translate the Windows --source-dir and --output-dir paths into /mnt/... paths for the helper WSL2 distro.
+    Package Inside WSL2: Run wsl.exe -d <helper_distro> -- python3 /mnt/.../wsa_vhdx_packager.py --source-dir <wsl_src> --output-dir <wsl_out> to convert system.img, system_ext.img, and product.img into dynamic VHDX .zst archives and manifest.json.
+    Install on Windows: Call install_wsa_from_release(wsa_next_exe, output_dir, install_dir, shared_projects_dir) to spin up RangeHTTPRequestHandler on an ephemeral 127.0.0.1 port, deploy the build via WSA-Next.exe install, mount your shared WSL2 projects directory into /sdcard/PC, and enable loopback ADB (127.0.0.1:58526).
+
+3. Operational Notes
+
+    Unsigned Local Builds: Because serve_wsa_release serves an unsigned manifest.json (without a Certum-signed manifest.cat), you must invoke a self-compiled WSA-Next.exe built from wesmar/wsa-next/src/ via build.ps1. Official signed WSA-Next.exe binaries reject unsigned manifests.
+    Administrator Elevation: WSA-Next.exe install requires Windows administrator privileges to register the unpacked MicrosoftCorporationII.WindowsSubsystemForAndroid_8wekyb3d8bbwe package and configure Virtual Machine Platform/Developer Mode, which aligns with wsl_multi_distro_installer.py's existing requirement to run from an elevated PowerShell session.
+
+Would you like me to write the pytest contract tests (tests/test_wsa_vhdx_packager.py and tests/test_wsa_host_orchestrator.py) covering RangeHTTPRequestHandler byte-range slicing, manifest.json generation, and mocked WSA-Next.exe CLI calls for your GitHub Actions CI?
+AI responses may include mistakes. Learn more
+pytest contract tests
+Below are the pytest contract tests designed to match your existing CI matrix (Ruff lint/format, Mypy static typecheck, and fast, mock-driven tests that do not require large disk images or Windows/Hyper-V hosts).
+1. tests/test_wsa_vhdx_packager.py
+This test suite verifies sparse image detection, lpunpack/simg2img fallback, dynamic VHDX creation (-o subformat=dynamic), zstd --long=31 arguments, VHDX SHA-256 caching, and manifest.json integrity.
+python
+
+"""Contract tests for WSL2-based WSA-Next VHDX image packaging."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+import wsa_vhdx_packager as packager
+
+
+@pytest.fixture
+def fake_tools(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Mock shutil.which and subprocess.run while simulating output files."""
+    recorded_cmds: list[list[str]] = []
+
+    monkeypatch.setattr(packager.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded_cmds.append(cmd)
+        exe = cmd[0]
+
+        if exe == "simg2img":
+            Path(cmd[2]).write_bytes(b"RAW_EXT4_UNSPARSED")
+        elif exe == "lpunpack":
+            out_dir = Path(cmd[2])
+            for part in ("system", "system_ext", "product"):
+                (out_dir / f"{part}_a.img").write_bytes(f"RAW_{part.upper()}".encode())
+        elif exe == "qemu-img":
+            # Last argument is the temporary output .vhdx path
+            Path(cmd[-1]).write_bytes(b"DYNAMIC_VHDX_PAYLOAD")
+        elif exe == "zstd":
+            out_idx = cmd.index("-o") + 1
+            Path(cmd[out_idx]).write_bytes(b"ZSTD_LONG31_STREAM")
+
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(packager.subprocess, "run", fake_run)
+    return recorded_cmds
+
+
+def test_is_sparse_image_magic(tmp_path: Path) -> None:
+    sparse = tmp_path / "sparse.img"
+    sparse.write_bytes(b"\x3a\xff\x26\xed" + b"\x00" * 24)
+
+    raw = tmp_path / "raw.img"
+    raw.write_bytes(b"\x00" * 28)
+
+    assert packager.is_sparse_image(sparse) is True
+    assert packager.is_sparse_image(raw) is False
+
+
+def test_package_wsa_release_from_raw_partitions(
+    tmp_path: Path, fake_tools: list[list[str]]
+) -> None:
+    src_dir = tmp_path / "aosp_out"
+    src_dir.mkdir()
+    for part in ("system", "system_ext", "product"):
+        (src_dir / f"{part}.img").write_bytes(f"EXT4_{part}".encode())
+    (src_dir / "vendor.img").write_bytes(b"EXT4_VENDOR")
+    (src_dir / "kernel").write_bytes(b"LINUX_6_18_KERNEL")
+
+    out_dir = tmp_path / "release"
+    cache_dir = tmp_path / "cache"
+
+    manifest_path = packager.package_wsa_release(
+        source_dir=src_dir,
+        output_dir=out_dir,
+        cache_dir=cache_dir,
+        arch="x86_64",
+        version="15.0.20261210.01",
+    )
+
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["version"] == "15.0.20261210.01"
+    assert manifest["arch"] == "x86_64"
+
+    components = manifest["components"]
+    assert set(components.keys()) == {"system", "system_ext", "product", "vendor", "kernel"}
+
+    for name, entry in components.items():
+        archive_file = out_dir / entry["archive"]
+        assert archive_file.is_file()
+        assert entry["archive_size"] == archive_file.stat().st_size
+        assert len(entry["sha256"]) == 64
+        assert len(entry["archive_sha256"]) == 64
+
+    # Verify qemu-img always uses dynamic subformat
+    qemu_cmds = [cmd for cmd in fake_tools if cmd[0] == "qemu-img"]
+    assert len(qemu_cmds) == 4
+    for cmd in qemu_cmds:
+        assert "-O" in cmd and cmd[cmd.index("-O") + 1] == "vhdx"
+        assert "subformat=dynamic" in cmd
+
+    # Verify debugfs cleaned duplicate rc backup on vendor.img
+    debugfs_cmds = [cmd for cmd in fake_tools if cmd[0] == "debugfs"]
+    assert len(debugfs_cmds) == 1
+    assert "rm init.windows_x86_64.rc.backup" in debugfs_cmds[0]
+
+    # Verify zstd uses --long=31 matching WSA-Next's zstd decoder
+    zstd_cmds = [cmd for cmd in fake_tools if cmd[0] == "zstd"]
+    assert len(zstd_cmds) == 5
+    for cmd in zstd_cmds:
+        assert "--long=31" in cmd
+
+
+def test_package_wsa_release_from_sparse_super_and_cache_reuse(
+    tmp_path: Path, fake_tools: list[list[str]]
+) -> None:
+    src_dir = tmp_path / "ota_extract"
+    src_dir.mkdir()
+    # Write Android sparse magic header
+    (src_dir / "super.img").write_bytes(b"\x3a\xff\x26\xedSPARSE_SUPER_DATA")
+
+    out_dir_1 = tmp_path / "release_1"
+    out_dir_2 = tmp_path / "release_2"
+    cache_dir = tmp_path / "shared_cache"
+
+    packager.package_wsa_release(src_dir, out_dir_1, cache_dir, version="15.0.1")
+    first_qemu_count = sum(1 for cmd in fake_tools if cmd[0] == "qemu-img")
+    assert first_qemu_count == 3
+
+    # Second run with identical inputs should hit VHDX cache and skip qemu-img
+    packager.package_wsa_release(src_dir, out_dir_2, cache_dir, version="15.0.2")
+    second_qemu_count = sum(1 for cmd in fake_tools if cmd[0] == "qemu-img")
+    assert second_qemu_count == 3
+
+
+def test_missing_tool_raises_clear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(packager.shutil, "which", lambda tool: None)
+    with pytest.raises(RuntimeError, match="Missing required WSL2 packaging tools"):
+        packager.ensure_tools(["qemu-img", "zstd"])
+
+Use code with caution.
+2. tests/test_wsa_host_orchestrator.py
+This test suite starts the actual RangeHTTPRequestHandler on an ephemeral 127.0.0.1 port to verify HTTP 200, 206 Partial Content byte slicing, 416 Range Not Satisfiable responses, and WSA-Next.exe CLI orchestration without invoking Windows executables.
+python
+
+"""Contract tests for WSA-Next HTTP Range server and CLI orchestration."""
+
+from __future__ import annotations
+
+import subprocess
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+import wsa_host_orchestrator as orchestrator
+
+
+def test_serve_wsa_release_supports_full_and_range_requests(tmp_path: Path) -> None:
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    (release_dir / "manifest.json").write_text('{"version": "15.0.1"}', encoding="utf-8")
+
+    payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    zst_file = release_dir / "system-test.vhdx.zst"
+    zst_file.write_bytes(payload)
+
+    with orchestrator.serve_wsa_release(release_dir) as manifest_url:
+        base_url = manifest_url.rsplit("/", 1)[0]
+
+        # 1. Standard 200 OK request
+        with urllib.request.urlopen(manifest_url) as resp:
+            assert resp.status == 200
+            assert resp.read() == b'{"version": "15.0.1"}'
+
+        # 2. Bounded HTTP Range request (WinHTTP resume slice)
+        req_slice = urllib.request.Request(
+            f"{base_url}/system-test.vhdx.zst",
+            headers={"Range": "bytes=10-19"},
+        )
+        with urllib.request.urlopen(req_slice) as resp:
+            assert resp.status == 206
+            assert resp.headers["Content-Range"] == f"bytes 10-19/{len(payload)}"
+            assert resp.headers["Content-Length"] == "10"
+            assert resp.headers["Content-Type"] == "application/zstd"
+            assert resp.read() == b"ABCDEFGHIJ"
+
+        # 3. Open-ended HTTP Range request (bytes=30-)
+        req_tail = urllib.request.Request(
+            f"{base_url}/system-test.vhdx.zst",
+            headers={"Range": "bytes=30-"},
+        )
+        with urllib.request.urlopen(req_tail) as resp:
+            assert resp.status == 206
+            assert resp.read() == b"UVWXYZ"
+
+        # 4. Out-of-bounds Range request returns 416
+        req_oob = urllib.request.Request(
+            f"{base_url}/system-test.vhdx.zst",
+            headers={"Range": "bytes=999-1000"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req_oob)
+        assert exc_info.value.code == 416
+
+
+def test_install_wsa_from_release_invokes_expected_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = tmp_path / "WSA-Next.exe"
+    exe.write_bytes(b"MZ_FAKE_EXE")
+
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    (release_dir / "manifest.json").write_text("{}", encoding="utf-8")
+
+    install_dir = tmp_path / "ProgramFiles" / "WSA-Next"
+    projects_dir = tmp_path / "shared_projects"
+    projects_dir.mkdir()
+
+    recorded_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(orchestrator.subprocess, "run", fake_run)
+
+    orchestrator.install_wsa_from_release(
+        wsa_next_exe=exe,
+        release_dir=release_dir,
+        install_dir=install_dir,
+        shared_projects_dir=projects_dir,
+        enable_adb=True,
+    )
+
+    assert len(recorded_cmds) == 3
+
+    install_cmd = recorded_cmds[0]
+    assert install_cmd[0] == str(exe)
+    assert install_cmd[1] == "install"
+    assert install_cmd[install_cmd.index("--source") + 1].startswith("http://127.0.0.1:")
+    assert install_cmd[install_cmd.index("--source") + 1].endswith("/manifest.json")
+    assert install_cmd[install_cmd.index("--dir") + 1] == str(install_dir)
+    assert "--yes" in install_cmd
+
+    assert recorded_cmds[1] == [
+        str(exe),
+        "windows-folders",
+        "add",
+        str(projects_dir.resolve()),
+    ]
+    assert recorded_cmds[2] == [str(exe), "developer-mode", "on"]
+
+
+def test_run_wsa_maint_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = tmp_path / "WSA-Next.exe"
+    exe.write_bytes(b"MZ_FAKE_EXE")
+    backup_dir = tmp_path / "backups"
+
+    recorded_cmds: list[list[str]] = []
+    monkeypatch.setattr(
+        orchestrator.subprocess,
+        "run",
+        lambda cmd, **kwargs: recorded_cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0),
+    )
+
+    orchestrator.run_wsa_maint_action(exe, "status")
+    orchestrator.run_wsa_maint_action(exe, "mount")
+    orchestrator.run_wsa_maint_action(exe, "unmount")
+    orchestrator.run_wsa_maint_action(exe, "export", target_dir=backup_dir)
+    orchestrator.run_wsa_maint_action(exe, "remove")
+
+    assert recorded_cmds == [
+        [str(exe), "status"],
+        [str(exe), "android-drive", "on"],
+        [str(exe), "android-drive", "off"],
+        [str(exe), "stop"],
+        [str(exe), "backup", str(backup_dir)],
+        [str(exe), "uninstall", "--all", "--yes"],
+    ]
+
+    with pytest.raises(ValueError, match="Unsupported WSA maintenance action"):
+        orchestrator.run_wsa_maint_action(exe, "invalid_op")
+
+Use code with caution.
+3. Updating .github/workflows/ci.yml
+To include both new modules in your existing Ruff, Mypy, and pytest steps, append wsa_vhdx_packager.py, wsa_host_orchestrator.py, and the two test files to your CI commands:
+yaml
+
+- name: Ruff lint & format check
+  run: |
+    ruff check wsa_vhdx_packager.py wsa_host_orchestrator.py tests/test_wsa_vhdx_packager.py tests/test_wsa_host_orchestrator.py
+    ruff format --check wsa_vhdx_packager.py wsa_host_orchestrator.py tests/test_wsa_vhdx_packager.py tests/test_wsa_host_orchestrator.py
+
+- name: Mypy static typecheck
+  run: |
+    mypy wsa_vhdx_packager.py wsa_host_orchestrator.py
+
+- name: Run WSA packager & orchestrator contract tests
+  run: |
+    pytest -v tests/test_wsa_vhdx_packager.py tests/test_wsa_host_orchestrator.py
+
+Use code with caution.
+Would you like me to also show the exact diff to wire wsa_vhdx_packager.py and wsa_host_orchestrator.py into wsl_multi_distro_installer.py and wsl_maint.py (including the wslpath conversion and --distro android_aosp CLI flags)?
+AI responses may include mistakes. Learn more
+exact diff to wire wsa_vhdx_packager.py and wsa_host_orchestrator.py into wsl_multi_distro_installer.py and wsl_maint.py, please..
+Because the raw source files for wsl_multi_distro_installer.py and wsl_maint.py are not accessible in the current session context (only the repository's README.md was provided earlier), the exact line numbers and internal function names may differ slightly from your local files. Below are clean, drop-in unified diffs structured around the CLI arguments and lifecycle operations documented in your README.md. 
+1. Diff for wsl_multi_distro_installer.py
+This diff adds --wsa-next-exe and --android-source flags, allows android_aosp in --distro, translates Windows paths via wslpath inside your helper WSL2 distro to run wsa_vhdx_packager.py, and deploys the resulting VHDX release via install_wsa_from_release.
+diff
+
+--- a/wsl_multi_distro_installer.py
++++ b/wsl_multi_distro_installer.py
+@@ -10,6 +10,10 @@
+ import subprocess
+ from pathlib import Path
+ 
++from wsa_host_orchestrator import install_wsa_from_release
++
++ANDROID_OS_ID = "android_aosp"
++
+ 
++def to_wsl_path(helper_distro: str, win_path: Path) -> str:
++    """Translate a Windows path into a WSL2 /mnt/... path using wslpath."""
++    resolved = str(win_path.resolve())
++    result = subprocess.run(
++        ["wsl.exe", "-d", helper_distro, "--", "wslpath", "-a", "-u", resolved],
++        capture_output=True,
++        text=True,
++        check=True,
++    )
++    return result.stdout.strip()
++
++
++def provision_android_wsa(
++    root_dir: Path,
++    helper_distro: str,
++    android_source: Path,
++    wsa_next_exe: Path,
++    arch: str = "x86_64",
++) -> None:
++    """Package AOSP images inside the helper WSL2 distro and install via WSA-Next."""
++    repo_dir = Path(__file__).resolve().parent
++    packager_script = to_wsl_path(helper_distro, repo_dir / "wsa_vhdx_packager.py")
++
++    release_dir = root_dir / ANDROID_OS_ID / "release"
++    install_dir = root_dir / ANDROID_OS_ID / "install"
++    cache_dir = root_dir / ANDROID_OS_ID / "cache"
++    shared_projects = root_dir / "shared" / "projects"
++
++    release_dir.mkdir(parents=True, exist_ok=True)
++    cache_dir.mkdir(parents=True, exist_ok=True)
++
++    wsl_src = to_wsl_path(helper_distro, android_source)
++    wsl_out = to_wsl_path(helper_distro, release_dir)
++    wsl_cache = to_wsl_path(helper_distro, cache_dir)
++
++    subprocess.run(
++        [
++            "wsl.exe",
++            "-d",
++            helper_distro,
++            "--",
++            "python3",
++            packager_script,
++            "--source-dir",
++            wsl_src,
++            "--output-dir",
++            wsl_out,
++            "--cache-dir",
++            wsl_cache,
++            "--arch",
++            arch,
++        ],
++        check=True,
++    )
++
++    install_wsa_from_release(
++        wsa_next_exe=wsa_next_exe,
++        release_dir=release_dir,
++        install_dir=install_dir,
++        shared_projects_dir=shared_projects if shared_projects.exists() else None,
++        enable_adb=True,
++    )
++
++
+ def parse_args() -> argparse.Namespace:
+     parser = argparse.ArgumentParser(description="WSL2 Multi-Distro Storage Installer")
+     parser.add_argument("--root", type=Path, required=True, help="Root directory for VHDX instances")
+     parser.add_argument("--distro", action="append", required=True, help="Target OS ID(s)")
+     parser.add_argument("--rootfs", action="append", default=[], help="Mapping of <os_id>=<tar_path>")
+     parser.add_argument("--username", type=str, default="dev", help="Default UID/GID 1000 username")
+     parser.add_argument("--helper-distro", type=str, default=None, help="Helper WSL2 distro for disk ops")
++    parser.add_argument(
++        "--android-source",
++        type=Path,
++        default=None,
++        help="Directory containing AOSP/LineageOS .img files or super.img for android_aosp",
++    )
++    parser.add_argument(
++        "--wsa-next-exe",
++        type=Path,
++        default=Path(r"C:\Program Files\WSA-Next\WSA-Next.exe"),
++        help="Path to self-built WSA-Next.exe binary",
++    )
+     return parser.parse_args()
+ 
+ 
+ def main() -> None:
+     args = parse_args()
++    linux_distros = [d for d in args.distro if d != ANDROID_OS_ID]
++    include_android = ANDROID_OS_ID in args.distro
++
++    if include_android:
++        if args.android_source is None or not args.android_source.is_dir():
++            raise ValueError("--android-source directory is required when --distro android_aosp is set")
++        if not args.helper_distro:
++            raise ValueError("--helper-distro is required to convert AOSP images to VHDX in WSL2")
++
+     # ... existing Linux distro import and shared VHDX setup using linux_distros ...
+ 
++    if include_android:
++        provision_android_wsa(
++            root_dir=args.root,
++            helper_distro=args.helper_distro,
++            android_source=args.android_source,
++            wsa_next_exe=args.wsa_next_exe,
++        )
++
+ 
+ if __name__ == "__main__":
+     main()
+
+Use code with caution.
+2. Diff for wsl_maint.py
+This diff intercepts android_aosp across list (mapped to status), export, mount, unmount, and remove subcommands and routes them to run_wsa_maint_action. 
+diff
+
+--- a/wsl_maint.py
++++ b/wsl_maint.py
+@@ -8,6 +8,10 @@
+ import argparse
+ from pathlib import Path
+ 
++from wsa_host_orchestrator import run_wsa_maint_action
++
++ANDROID_OS_ID = "android_aosp"
++
+ 
+ def parse_args() -> argparse.Namespace:
+     parser = argparse.ArgumentParser(description="WSL2 Multi-Distro Maintenance")
+     parser.add_argument(
+         "command",
+         choices=("list", "export", "mount", "unmount", "remove"),
+         help="Maintenance operation",
+     )
+     parser.add_argument("--distro", type=str, default=None, help="Target OS ID")
+     parser.add_argument("--output", type=Path, default=None, help="Export destination directory")
++    parser.add_argument(
++        "--wsa-next-exe",
++        type=Path,
++        default=Path(r"C:\Program Files\WSA-Next\WSA-Next.exe"),
++        help="Path to WSA-Next.exe binary",
++    )
+     return parser.parse_args()
+ 
+ 
+ def main() -> None:
+     args = parse_args()
+ 
++    if args.distro == ANDROID_OS_ID:
++        action = "status" if args.command == "list" else args.command
++        run_wsa_maint_action(
++            wsa_next_exe=args.wsa_next_exe,
++            action=action,
++            target_dir=args.output,
++        )
++        return
++
++    if args.command == "list" and args.distro is None and args.wsa_next_exe.is_file():
++        # Also show WSA-Next status when listing all WSL instances
++        run_wsa_maint_action(wsa_next_exe=args.wsa_next_exe, action="status")
++
+     # ... existing WSL2 Linux instance maintenance logic ...
+ 
+ 
+ if __name__ == "__main__":
+     main()
+
+Use code with caution.
+3. Example Usage After Applying Both Diffs
+Once wired in, you can provision Linux WSL2 distros and your custom Android build in one command from an elevated Windows PowerShell prompt:
+powershell
+
+python .\wsl_multi_distro_installer.py `
+  --root D:\WSL `
+  --helper-distro Debian `
+  --distro fedora_kde `
+  --distro android_aosp `
+  --rootfs fedora_kde=D:\rootfs\fedora.tar `
+  --android-source D:\aosp\out\target\product\wsa_x86_64 `
+  --wsa-next-exe D:\src\wsa-next\bin\WSA-Next.exe `
+  --username dev
+
+Use code with caution.
+And manage the Android instance alongside your WSL2 distros using wsl_maint.py:
+powershell
+
+# Check WSA-Next status
+python .\wsl_maint.py list --distro android_aosp
+
+# Mount Android /sdcard as drive Z: in Windows
+python .\wsl_maint.py mount --distro android_aosp
+
+# Back up userdata and metadata VHDX disks
+python .\wsl_maint.py export --distro android_aosp --output D:\Backups\wsa
+
+Use code with caution.
+AI responses may include mistakes.. lEARN LESS.

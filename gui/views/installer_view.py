@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from gui.worker import CommandRunner
+from multiboot_common import DISTROS
+
+
+class FreshInstallerView(QWidget):
+    def __init__(self, runner: CommandRunner, script_path: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)  # type: ignore[arg-type]
+        self.runner = runner
+        self.script_path = script_path
+        self.os_checks: dict[str, QCheckBox] = {}
+        self._build_ui()
+        self.refresh_drives()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        layout = QVBoxLayout(container)
+
+        drive_group = QGroupBox("1. Target Block Device")
+        drive_row = QHBoxLayout(drive_group)
+        self.drive_combo = QComboBox()
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.refresh_drives)
+        drive_row.addWidget(self.drive_combo, stretch=1)
+        drive_row.addWidget(refresh)
+        layout.addWidget(drive_group)
+
+        os_group = QGroupBox("2. Target Operating Systems")
+        os_grid = QGridLayout(os_group)
+        for index, distro in enumerate(DISTROS.values()):
+            checkbox = QCheckBox(f"{distro['name']} ({distro['id']})")
+            checkbox.toggled.connect(self._update_dynamic_sections)
+            self.os_checks[distro["id"]] = checkbox
+            os_grid.addWidget(checkbox, index // 2, index % 2)
+        layout.addWidget(os_group)
+
+        self.android_group = QGroupBox("3. Android Image & Userdata")
+        android_form = QFormLayout(self.android_group)
+        source_row = QHBoxLayout()
+        self.android_source = QLineEdit()
+        self.android_source.setPlaceholderText("Image directory, fastboot ZIP, OTA ZIP, or tar archive")
+        folder_button = QPushButton("Folder...")
+        file_button = QPushButton("Archive...")
+        folder_button.clicked.connect(self._pick_android_directory)
+        file_button.clicked.connect(self._pick_android_file)
+        source_row.addWidget(self.android_source)
+        source_row.addWidget(folder_button)
+        source_row.addWidget(file_button)
+        self.userdata_size = QSpinBox()
+        self.userdata_size.setRange(16, 2048)
+        self.userdata_size.setValue(32)
+        self.userdata_size.setSuffix(" GiB")
+        android_form.addRow("Source:", source_row)
+        android_form.addRow("Userdata:", self.userdata_size)
+        self.android_group.setVisible(False)
+        layout.addWidget(self.android_group)
+
+        options_group = QGroupBox("4. Graphics & Fonts")
+        options_layout = QVBoxLayout(options_group)
+        self.rocm_runtime = QCheckBox("Install optional ROCm runtime")
+        self.rocm_dev = QCheckBox("Install ROCm development tools")
+        self.rocm_dev.setEnabled(False)
+        self.rocm_runtime.toggled.connect(self.rocm_dev.setEnabled)
+        self.microsoft_fonts = QCheckBox("Install Microsoft core fonts (accepts Microsoft's EULA)")
+        options_layout.addWidget(self.rocm_runtime)
+        options_layout.addWidget(self.rocm_dev)
+        options_layout.addWidget(self.microsoft_fonts)
+        layout.addWidget(options_group)
+
+        self.credentials_group = QGroupBox("5. Credentials")
+        credentials = QFormLayout(self.credentials_group)
+        self.username = QLineEdit("dev")
+        self.user_password = QLineEdit()
+        self.user_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.root_password = QLineEdit()
+        self.root_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.mok_password = QLineEdit()
+        self.mok_password.setEchoMode(QLineEdit.EchoMode.Password)
+        credentials.addRow("Linux username:", self.username)
+        credentials.addRow("User password:", self.user_password)
+        credentials.addRow("Root password:", self.root_password)
+        credentials.addRow("MOK password:", self.mok_password)
+        layout.addWidget(self.credentials_group)
+
+        self.install_button = QPushButton("Wipe Target Drive & Install")
+        self.install_button.setStyleSheet("background: #b91c1c; color: white; font-weight: bold; padding: 10px;")
+        self.install_button.clicked.connect(self._start_install)
+        layout.addWidget(self.install_button)
+        layout.addStretch()
+
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
+
+    def refresh_drives(self) -> None:
+        self.drive_combo.clear()
+        try:
+            output = subprocess.check_output(
+                ["lsblk", "-J", "-d", "-o", "NAME,SIZE,MODEL,TYPE,RO,MOUNTPOINTS"],
+                text=True,
+            )
+            for device in json.loads(output).get("blockdevices", []):
+                if device.get("type") != "disk" or device.get("ro"):
+                    continue
+                path = f"/dev/{device['name']}"
+                mounts = [mount for mount in device.get("mountpoints") or [] if mount]
+                warning = f" [MOUNTED: {', '.join(mounts)}]" if mounts else ""
+                model = (device.get("model") or "Unknown model").strip()
+                self.drive_combo.addItem(f"{path} — {device.get('size', '?')} ({model}){warning}", path)
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            self.drive_combo.addItem(f"Drive scan failed: {exc}", "")
+
+    def _pick_android_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select Android image directory")
+        if directory:
+            self.android_source.setText(directory)
+
+    def _pick_android_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Android archive",
+            "",
+            "Android archives (*.zip *.tar *.tgz *.tar.gz *.tar.zst);;All files (*)",
+        )
+        if path:
+            self.android_source.setText(path)
+
+    def _update_dynamic_sections(self) -> None:
+        selected = [name for name, checkbox in self.os_checks.items() if checkbox.isChecked()]
+        has_android = "android_aosp" in selected
+        has_linux = any(name != "android_aosp" for name in selected)
+        self.android_group.setVisible(has_android)
+        self.credentials_group.setEnabled(has_linux or not selected)
+        if has_android and not has_linux:
+            self.credentials_group.setEnabled(True)
+            self.username.setEnabled(False)
+            self.user_password.setEnabled(False)
+            self.root_password.setEnabled(False)
+        else:
+            self.username.setEnabled(True)
+            self.user_password.setEnabled(True)
+            self.root_password.setEnabled(True)
+
+    def _start_install(self) -> None:
+        device = self.drive_combo.currentData()
+        selected = [name for name, checkbox in self.os_checks.items() if checkbox.isChecked()]
+        has_linux = any(name != "android_aosp" for name in selected)
+        if not device or not selected:
+            QMessageBox.warning(self, "Missing input", "Select a target disk and at least one system.")
+            return
+        if "android_aosp" in selected and not Path(self.android_source.text().strip()).exists():
+            QMessageBox.warning(self, "Invalid Android source", "Select a valid Android image directory or archive.")
+            return
+        if not self.mok_password.text() or (
+            has_linux and (not self.username.text() or not self.user_password.text() or not self.root_password.text())
+        ):
+            QMessageBox.warning(self, "Missing credentials", "Fill in all required password fields.")
+            return
+
+        confirmation, accepted = QInputDialog.getText(
+            self,
+            "Confirm disk wipe",
+            f"All data on {device} will be erased.\nType {device} to continue:",
+        )
+        if not accepted or confirmation.strip() != device:
+            return
+
+        payload = {
+            "device": device,
+            "targets": selected,
+            "username": self.username.text().strip(),
+            "user_password": self.user_password.text(),
+            "root_password": self.root_password.text(),
+            "mok_password": self.mok_password.text(),
+            "rocm_runtime": self.rocm_runtime.isChecked(),
+            "rocm_dev": self.rocm_dev.isChecked() and self.rocm_runtime.isChecked(),
+            "install_ms_fonts": self.microsoft_fonts.isChecked(),
+            "android_source": self.android_source.text().strip() if "android_aosp" in selected else None,
+            "android_userdata_gib": self.userdata_size.value() if "android_aosp" in selected else None,
+        }
+        descriptor, config_path = tempfile.mkstemp(prefix="multiboot_spec_", suffix=".json")
+        config = Path(config_path)
+        os.chmod(config, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        self.runner.run_script(
+            self.script_path,
+            ["--config-json", str(config)],
+            elevate=True,
+            cleanup_paths=[config],
+        )
