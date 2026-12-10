@@ -18,6 +18,8 @@ cache/
 *.tar
 *.img
 *.qcow2
+*.vhdx
+*.zst
 
 # ==========================================
 # Python Bytecode & Environments
