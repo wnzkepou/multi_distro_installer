@@ -290,6 +290,8 @@ def provision_windows_vm(
         "type=tablet,bus=usb",
         "--input",
         "type=keyboard,bus=usb",
+        "--metadata",
+        f"title=Windows {windows_version}",
         "--osinfo",
         WINDOWS_VERSIONS[windows_version]["osinfo"],
         "--noautoconsole",

@@ -20,7 +20,7 @@ class MaintenanceView(QWidget):
         layout = QVBoxLayout(self)
         actions = actions or (
             ("Inspect pool", ["--action", "1"]),
-            ("Repair Alpine & sync rEFInd", ["--action", "4"]),
+            ("Detect systems & sync rEFInd", ["--action", "4"]),
             ("Set up Distrobox", ["--action", "14"]),
         )
         row = QHBoxLayout()

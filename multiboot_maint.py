@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,6 +19,7 @@ from android_provisioner import (
     android_source_contains_payload,
     extract_aosp_release_archive,
     format_and_flash_android_partitions,
+    resolve_android_boot_device,
     shrink_btrfs_pool_for_android,
     stage_signed_android_boot,
     super_image_expanded_size,
@@ -30,12 +32,14 @@ from multiboot_common import (
     CACHE_DIR,
     android_super_partition_mib,
     ensure_payload_dumper_go,
+    get_android_arch_config,
     remove_android_refind_stanza,
     upsert_android_refind_stanza,
 )
 from multiboot_common import (
     run_command as run,
 )
+from win11_vm import WINDOWS_VERSIONS, register_existing_vm
 
 POOL_MNT = Path("/mnt/multiboot_maint_pool")
 EFI_MNT = Path("/mnt/multiboot_maint_efi")
@@ -76,6 +80,112 @@ def list_installed_os_folders() -> list:
         if item.is_dir() and item.name != "shared" and (item / "@").exists():
             folders.append(item.name)
     return folders
+
+
+def discover_windows_kvm_guests() -> list[dict[str, str]]:
+    from win11_vm import LIBVIRT_IMAGES
+
+    if not LIBVIRT_IMAGES.is_dir():
+        return []
+
+    guests: list[dict[str, str]] = []
+    for xml_path in sorted(LIBVIRT_IMAGES.glob("*.xml")):
+        try:
+            root = ET.parse(xml_path).getroot()
+        except ET.ParseError as exc:
+            raise RuntimeError(f"Unable to parse portable VM definition {xml_path}: {exc}") from exc
+
+        name = root.findtext("name", default=xml_path.stem).strip()
+        xml_text = " ".join(
+            [*root.itertext(), *(value for element in root.iter() for value in element.attrib.values())]
+        ).lower()
+        version = next(
+            (
+                candidate
+                for candidate in WINDOWS_VERSIONS
+                if re.search(rf"(?<![a-z0-9])(?:windows\s*{candidate}|win{candidate})(?![a-z0-9])", xml_text)
+            ),
+            None,
+        )
+        if version:
+            guests.append({"name": name, "version": version, "xml": str(xml_path)})
+    guests.sort(key=lambda guest: (guest["version"], guest["name"]))
+    return guests
+
+
+def discover_existing_systems(p_btrfs: str) -> dict[str, list]:
+    systems: dict[str, list] = {
+        "linux": list_installed_os_folders(),
+        "windows": discover_windows_kvm_guests(),
+        "android": [],
+    }
+    if p_btrfs:
+        android_disk = _android_disk_from_pool_partition(p_btrfs)
+        if _android_partitions_exist(android_disk):
+            systems["android"].append(str(android_disk))
+    return systems
+
+
+def register_discovered_windows_guests(guests: list[dict[str, str]]) -> int:
+    registered = 0
+    for guest in guests:
+        register_existing_vm(guest["name"])
+        registered += 1
+    return registered
+
+
+def build_existing_android_refind_stanza(p_btrfs: str) -> str:
+    if not p_btrfs:
+        return ""
+
+    disk = _android_disk_from_pool_partition(p_btrfs)
+    if not _android_partitions_exist(disk):
+        return ""
+
+    arch = installer.get_arch_spec()["family"]
+    config = get_android_arch_config(arch)
+    android_efi_dir = EFI_MNT / "EFI" / "android"
+    kernel = android_efi_dir / config.kernel_name
+    initrd = android_efi_dir / "initrd.img"
+    if not kernel.is_file() or not initrd.is_file():
+        print(f"Warning: Existing Android boot files are incomplete in {android_efi_dir}; skipping rEFInd entry.")
+        return ""
+
+    boot_device = resolve_android_boot_device(disk)
+    options = (
+        f"root=/dev/ram0 androidboot.hardware={config.boot_hardware} "
+        f"androidboot.boot_devices={boot_device} {config.extra_cmdline} quiet"
+    )
+    dtb = android_efi_dir / "android.dtb"
+    dtb_line = "    devicetree /EFI/android/android.dtb\n" if dtb.is_file() else ""
+    return (
+        'menuentry "Android (LineageOS / AOSP)" {\n'
+        "    icon     /EFI/refind/icons/os_android.png\n"
+        "    volume   EFI\n"
+        f"    loader   /EFI/android/{config.kernel_name}\n"
+        "    initrd   /EFI/android/initrd.img\n"
+        f"{dtb_line}"
+        f'    options  "{options}"\n'
+        "}\n"
+    )
+
+
+def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str) -> None:
+    systems = discover_existing_systems(p_btrfs)
+    linux_count = len(systems["linux"])
+    android_count = len(systems["android"])
+    windows_guests = systems["windows"]
+
+    print(
+        "Detected existing systems: "
+        f"{linux_count} Linux, {android_count} Android, "
+        f"{len(windows_guests)} Windows 10/11 KVM guest(s)."
+    )
+    registered = register_discovered_windows_guests(windows_guests)
+    if registered:
+        print(f"Registered {registered} Windows 10/11 KVM guest(s) with libvirt.")
+
+    sync_refind_kernels(p_efi, p_boot, p_btrfs)
 
 
 def is_os_currently_booted(os_id: str) -> bool:
@@ -519,6 +629,16 @@ def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
     EFI_MNT.mkdir(parents=True, exist_ok=True)
     run(["mount", p_efi, str(EFI_MNT)])
 
+    refind_conf = EFI_MNT / "EFI" / "refind" / "refind.conf"
+    existing_android_stanza = ""
+    if refind_conf.exists():
+        match = re.search(
+            r'(?ms)^menuentry "Android \(LineageOS / AOSP\)" \{\n.*?^\}\s*',
+            refind_conf.read_text(),
+        )
+        if match:
+            existing_android_stanza = match.group(0).rstrip()
+
     if p_boot:
         BOOT_MNT.mkdir(parents=True, exist_ok=True)
         run(["mount", p_boot, str(BOOT_MNT)])
@@ -600,7 +720,13 @@ def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
                     ]
                 )
 
-    refind_conf = EFI_MNT / "EFI" / "refind" / "refind.conf"
+    if existing_android_stanza:
+        stanzas.extend([existing_android_stanza, ""])
+    else:
+        android_stanza = build_existing_android_refind_stanza(p_btrfs)
+        if android_stanza:
+            stanzas.extend([android_stanza.rstrip(), ""])
+
     refind_conf.parent.mkdir(parents=True, exist_ok=True)
     refind_conf.write_text("\n".join(stanzas))
     print("Updated refind.conf with latest kernel & initrd versions.")
@@ -895,7 +1021,7 @@ def main():
             print("  [1] Inspect Btrfs pool & Snapper snapshots")
             print("  [2] Atomic Snapper rollback (<os_folder>/@)")
             print("  [3] Wipe a single OS (including Android GPT partitions)")
-            print("  [4] Repair Alpine kernel signatures & sync rEFInd entries")
+            print("  [4] Detect existing systems, sync rEFInd & register Windows KVM guests")
             print("  [5] Add / Reinstall a single OS into existing pool")
             print("  [6] Enable Alpine Community repositories")
             print("  [7] Install / Enable Snap on Fedora and Debian")
@@ -930,7 +1056,7 @@ def run_maintenance_action(choice: str, p_efi: str, p_boot: str, p_btrfs: str) -
         "1": inspect_layout,
         "2": rollback_os,
         "3": lambda: wipe_single_os(p_efi, p_btrfs),
-        "4": lambda: sync_refind_kernels(p_efi, p_boot, p_btrfs),
+        "4": lambda: discover_and_register_existing_systems(p_efi, p_boot, p_btrfs),
         "5": lambda: add_or_reinstall_single_os(p_efi, p_boot, p_btrfs),
         "6": enable_alpine_community_repositories,
         "7": install_snapd_for_fedora_debian,

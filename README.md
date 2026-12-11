@@ -213,7 +213,7 @@ sudo ./multiboot_maint.py
 1. Inspect Pool & Snapshots: Lists `shared/` and `<os_id>/` subvolumes, marks the currently booted OS, and shows Snapper snapshot IDs when available (Fedora and Debian).
 2. Atomic Snapper Rollback: Moves `<os_id>/@` aside to `@_pre_rollback_<timestamp>` and snapshots your chosen Fedora or Debian Snapper ID into `<os_id>/@`.
 3. Wipe Single OS: Deletes all snapshots, subvolumes, swapfile, and rEFInd stanza for one Linux OS, or removes Android GPT partitions and reclaims their space; shared data remains untouched.
-4. Repair Alpine Secure Boot & Sync Kernels: Signs Alpine LTS kernels with their enrolled MOK, installs the kernel-update signing hook, and updates `refind.conf`.
+4. Detect Existing Systems & Sync rEFInd: Discovers Linux systems in the pool and existing Android partitions, adds their boot entries to `refind.conf`, and registers detected Windows 10/11 portable KVM guest definitions with libvirt. The operation is safe to rerun.
 5. Add / Reinstall Single OS: Deploys a new Linux distro folder, or installs/reinstalls Android using the selected image source. Linux installs use your existing enrolled MOK keys.
 6. Enable Alpine Community Repositories: Updates the repository configuration and package indexes for every installed Alpine system.
 7. Install / Enable Snap: Installs `snapd` and enables `snapd.socket` for all installed Fedora and Debian systems.
