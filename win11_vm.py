@@ -12,6 +12,10 @@ from multiboot_common import run_command as run
 
 LIBVIRT_IMAGES = Path("/var/lib/libvirt/images")
 VIRTIO_ISO = LIBVIRT_IMAGES / "virtio-win.iso"
+WINDOWS_VERSIONS = {
+    "10": {"driver_dir": "w10", "osinfo": "win10"},
+    "11": {"driver_dir": "w11", "osinfo": "win11"},
+}
 
 
 def get_vm_arch_spec() -> dict[str, str]:
@@ -21,27 +25,14 @@ def get_vm_arch_spec() -> dict[str, str]:
         sys.exit(f"Error: Unsupported host CPU architecture '{exc}'.")
 
 
-def build_autounattend_xml(win_arch: str, driver_arch: str) -> str:
-    return f"""<?xml version="1.0" encoding="utf-8"?>
-<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://microsoft.com">
-  <settings pass="windowsPE">
-    <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="{win_arch}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <DriverPaths>
-        <PathAndCredentials wcm:action="add" wcm:keyValue="1">
-          <Path>D:\\vioscsi\\w11\\{driver_arch}</Path>
-        </PathAndCredentials>
-        <PathAndCredentials wcm:action="add" wcm:keyValue="2">
-          <Path>E:\\vioscsi\\w11\\{driver_arch}</Path>
-        </PathAndCredentials>
-        <PathAndCredentials wcm:action="add" wcm:keyValue="3">
-          <Path>D:\\NetKVM\\w11\\{driver_arch}</Path>
-        </PathAndCredentials>
-        <PathAndCredentials wcm:action="add" wcm:keyValue="4">
-          <Path>E:\\NetKVM\\w11\\{driver_arch}</Path>
-        </PathAndCredentials>
-      </DriverPaths>
-    </component>
-    <component name="Microsoft-Windows-Setup" processorArchitecture="{win_arch}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+def build_autounattend_xml(win_arch: str, driver_arch: str, windows_version: str = "11") -> str:
+    if windows_version not in WINDOWS_VERSIONS:
+        raise ValueError(f"Unsupported Windows version '{windows_version}'")
+
+    driver_dir = WINDOWS_VERSIONS[windows_version]["driver_dir"]
+    bypass_checks = ""
+    if windows_version == "11":
+        bypass_checks = """
       <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
@@ -55,7 +46,29 @@ def build_autounattend_xml(win_arch: str, driver_arch: str) -> str:
           <Order>3</Order>
           <Path>reg add HKLM\\SYSTEM\\Setup\\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path>
         </RunSynchronousCommand>
-      </RunSynchronous>
+      </RunSynchronous>"""
+
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://microsoft.com">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="{win_arch}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <DriverPaths>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="1">
+          <Path>D:\\vioscsi\\{driver_dir}\\{driver_arch}</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="2">
+          <Path>E:\\vioscsi\\{driver_dir}\\{driver_arch}</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="3">
+          <Path>D:\\NetKVM\\{driver_dir}\\{driver_arch}</Path>
+        </PathAndCredentials>
+        <PathAndCredentials wcm:action="add" wcm:keyValue="4">
+          <Path>E:\\NetKVM\\{driver_dir}\\{driver_arch}</Path>
+        </PathAndCredentials>
+      </DriverPaths>
+    </component>
+    <component name="Microsoft-Windows-Setup" processorArchitecture="{win_arch}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+{bypass_checks}
       <UserData>
         <AcceptEula>true</AcceptEula>
       </UserData>
@@ -145,7 +158,7 @@ def ensure_libvirt_ready():
         run(["virsh", "net-autostart", "default"], check=False)
 
 
-def build_autounattend_iso(vm_name: str, win_arch: str, driver_arch: str) -> Path | None:
+def build_autounattend_iso(vm_name: str, win_arch: str, driver_arch: str, windows_version: str) -> Path | None:
     iso_tool = shutil.which("xorrisofs") or shutil.which("genisoimage") or shutil.which("mkisofs")
     if not iso_tool:
         print("[WARN] Neither xorrisofs, genisoimage, nor mkisofs found. Skipping autounattend.iso generation.")
@@ -155,7 +168,7 @@ def build_autounattend_iso(vm_name: str, win_arch: str, driver_arch: str) -> Pat
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    xml_content = build_autounattend_xml(win_arch, driver_arch)
+    xml_content = build_autounattend_xml(win_arch, driver_arch, windows_version)
     (staging / "autounattend.xml").write_text(xml_content, encoding="utf-8")
 
     out_iso = LIBVIRT_IMAGES / f"{vm_name}-unattend.iso"
@@ -184,14 +197,18 @@ def register_existing_vm(vm_name: str):
 
 def provision_windows_vm(
     vm_name: str,
-    win11_iso: Path,
+    windows_iso: Path,
     disk_gb: int,
     ram_mb: int,
     vcpus: int,
+    windows_version: str = "11",
 ):
+    if windows_version not in WINDOWS_VERSIONS:
+        raise ValueError(f"Unsupported Windows version '{windows_version}'")
+
     arch = get_vm_arch_spec()
-    if not win11_iso.exists():
-        sys.exit(f"Error: Windows 11 ({arch['family']}) ISO not found at {win11_iso}")
+    if not windows_iso.exists():
+        sys.exit(f"Error: Windows {windows_version} ({arch['family']}) ISO not found at {windows_iso}")
 
     if not shutil.which("virt-install"):
         sys.exit("Error: 'virt-install' not found. Install virt-install / virtinst on this host.")
@@ -230,7 +247,7 @@ def provision_windows_vm(
         ]
     )
 
-    unattend_iso = build_autounattend_iso(vm_name, arch["win_arch"], arch["driver_arch"])
+    unattend_iso = build_autounattend_iso(vm_name, arch["win_arch"], arch["driver_arch"], windows_version)
     boot_arg = f"uefi,loader={code_fw},loader.readonly=yes,loader.type=pflash,nvram={shared_vars}"
 
     cmd = [
@@ -258,7 +275,7 @@ def provision_windows_vm(
         "--disk",
         f"path={disk_path},format=qcow2,bus=scsi,cache=none,io=native,discard=unmap",
         "--disk",
-        f"path={win11_iso},device=cdrom,bus=scsi",
+        f"path={windows_iso},device=cdrom,bus=scsi",
         "--disk",
         f"path={VIRTIO_ISO},device=cdrom,bus=scsi",
         "--network",
@@ -274,20 +291,20 @@ def provision_windows_vm(
         "--input",
         "type=keyboard,bus=usb",
         "--osinfo",
-        "win11",
+        WINDOWS_VERSIONS[windows_version]["osinfo"],
         "--noautoconsole",
     ]
     if unattend_iso and unattend_iso.exists():
         cmd.extend(["--disk", f"path={unattend_iso},device=cdrom,bus=scsi"])
 
-    print(f"\n=== Provisioning Windows 11 ({arch['family']}) KVM Guest '{vm_name}' ===")
+    print(f"\n=== Provisioning Windows {windows_version} ({arch['family']}) KVM Guest '{vm_name}' ===")
     run(cmd)
 
     xml_backup = LIBVIRT_IMAGES / f"{vm_name}.xml"
     xml_dump = subprocess.check_output(["virsh", "dumpxml", vm_name], text=True)
     xml_backup.write_text(xml_dump, encoding="utf-8")
 
-    print(f"\n=== Windows 11 ({arch['family']}) VM Created ===")
+    print(f"\n=== Windows {windows_version} ({arch['family']}) VM Created ===")
     print(f"  Disk Image : {disk_path} (shared/@libvirt, nodatacow, discard=unmap)")
     print(f"  UEFI NVRAM : {shared_vars}")
     print(f"  Domain XML : {xml_backup}")
@@ -300,12 +317,17 @@ def main():
         sys.exit("Run this script as root.")
 
     arch = get_vm_arch_spec()
-    default_name = f"win11-{arch['family']}"
     parser = argparse.ArgumentParser(
-        description="Provision or register a Windows 11 (arm64/amd64) KVM guest on shared/@libvirt"
+        description="Provision or register a Windows 10/11 (arm64/amd64) KVM guest on shared/@libvirt"
     )
-    parser.add_argument("--name", default=default_name, help=f"VM domain name (default: {default_name})")
-    parser.add_argument("--iso", type=Path, help=f"Path to Windows 11 ({arch['family']}) installation ISO")
+    parser.add_argument(
+        "--windows-version",
+        choices=tuple(WINDOWS_VERSIONS),
+        default="11",
+        help="Windows release to provision (default: 11)",
+    )
+    parser.add_argument("--name", help="VM domain name (default: win<version>-<architecture>)")
+    parser.add_argument("--iso", type=Path, help=f"Path to the Windows {arch['family']} installation ISO")
     parser.add_argument("--disk-gb", type=int, default=80, help="Virtual NVMe disk size in GiB (default: 80)")
     parser.add_argument("--ram-mb", type=int, default=8192, help="Guest RAM in MiB (default: 8192)")
     parser.add_argument("--vcpus", type=int, default=4, help="Number of host-passthrough vCPUs (default: 4)")
@@ -315,14 +337,23 @@ def main():
         help="Register an existing VM from /var/lib/libvirt/images/.xml into the current host OS",
     )
     args = parser.parse_args()
+    if args.name is None:
+        args.name = f"win{args.windows_version}-{arch['family']}"
 
     if args.register_only:
         register_existing_vm(args.name)
     else:
         if not args.iso:
-            iso_input = input(f"Enter full path to Windows 11 ({arch['family']}) ISO: ").strip()
+            iso_input = input(f"Enter full path to Windows {args.windows_version} ({arch['family']}) ISO: ").strip()
             args.iso = Path(iso_input)
-        provision_windows_vm(args.name, args.iso, args.disk_gb, args.ram_mb, args.vcpus)
+        provision_windows_vm(
+            args.name,
+            args.iso,
+            args.disk_gb,
+            args.ram_mb,
+            args.vcpus,
+            args.windows_version,
+        )
 
 
 if __name__ == "__main__":

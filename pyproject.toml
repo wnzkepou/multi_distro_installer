@@ -1,7 +1,7 @@
 [project]
 name = "multiboot-btrfs-installer"
 version = "0.1.0"
-description = "Dual-architecture (arm64 & amd64) multi-distro Btrfs installer, Secure Boot, and Windows 11 KVM provisioner"
+description = "Dual-architecture (arm64 & amd64) multi-distro Btrfs installer, Secure Boot, and Windows 10/11 KVM provisioner"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

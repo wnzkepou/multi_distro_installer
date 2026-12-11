@@ -2,7 +2,7 @@
 Multi-Distro Btrfs Installer & KVM Provisioner (arm64 & amd64)
 
 An automated Python installer, maintenance, and virtualization toolkit for building a dual-architecture (arm64/aarch64 and amd64/x86_64) multi-distro system on a single Btrfs storage pool.
-Designed for users who frequently switch across Linux distributions (Fedora, Debian, Alpine) and standard libraries (glibc ↔ musl) while keeping source code, OCI containers, and Windows 11 KVM virtual machines completely isolated from OS rollbacks and reinstalls.
+Designed for users who frequently switch across Linux distributions (Fedora, Debian, Alpine) and standard libraries (glibc ↔ musl) while keeping source code, OCI containers, and Windows 10/11 KVM virtual machines completely isolated from OS rollbacks and reinstalls.
 
 ## Key Features
 
@@ -32,10 +32,10 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Alpine XFCE: Installs X.Org, LightDM's OpenRC service, `elogind`, and D-Bus; enables the services LightDM needs to start a graphical session.
 - Alpine Kernel Updates: Installs `kernel-hooks` and signs updated LTS kernels with the enrolled MOK; the maintenance helper can repair an unsigned kernel after `setup-alpine`.
 - Android as an install target: Select Android alongside Fedora, Debian, and Alpine during fresh installation. Supply a compatible LineageOS/AOSP image directory, fastboot ZIP, OTA ZIP, or tar archive before the target disk is changed. Android uses dedicated GPT partitions carved from the Btrfs pool (not a Linux subvolume); its architecture-matched UEFI-stub kernel is MOK-signed and added to rEFInd. Android can also be added, reinstalled, or wiped from maintenance. This direct EFI-kernel boot path does not provide U-Boot-managed A/B slot switching.
-- Cross-Distro Windows 11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
+- Cross-Distro Windows 10/11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
 - WSL2 Multi-Distro Storage (`wsl_multi_distro_installer.py`): Imports Fedora, Debian, and Alpine rootfs archives into separate ext4 VHDX instances, creates shared projects/containers/libvirt VHDX disks, and configures WSL startup, bind mounts, and a UID/GID 1000 user. It does not use bare-metal GPT, rEFInd, MOK, Btrfs, or kernel-signing components.
 - WSA-Next Android sibling (`wsa_vhdx_packager.py` / `wsa_host_orchestrator.py`): Packages WSA-compatible AOSP partitions into cached dynamic VHDX files and zstd streams, serves them over localhost with HTTP Range support, and delegates installation/lifecycle operations to a self-built WSA-Next.exe. Android is intentionally not imported as a Linux WSL distribution.
-- PyQt6 desktop GUI (`gui/`): Provides an OS-aware fresh installer, maintenance shortcuts, Windows 11 KVM controls, and WSL/WSA controls. It runs privileged backend scripts through `pkexec` on Linux, streams logs/progress, and writes temporary 0600 JSON specifications that the backend deletes after loading.
+- PyQt6 desktop GUI (`gui/`): Provides an OS-aware fresh installer, maintenance shortcuts, Windows 10/11 KVM controls, and WSL/WSA controls. It runs privileged backend scripts through `pkexec` on Linux, streams logs/progress, and writes temporary 0600 JSON specifications that the backend deletes after loading.
 
 ## Supported Target Operating Systems (arm64 & amd64)
 
@@ -227,12 +227,13 @@ sudo ./multiboot_maint.py
 15. Install / Reinstall Android: Select a directory containing `boot.img` and `super.img` (optionally under `IMAGES/`), a fastboot ZIP, OTA ZIP, or tar archive; choose userdata size and confirm replacement if Android partitions already exist. Android provisioning requires `mkfs.f2fs`, `mkfs.ext4`, `sgdisk`, `btrfs`, `partprobe`, `udevadm`, `lsblk`, `blockdev`, `dd`, `sbsign`, `sbverify`, `mokutil`, `openssl`, `mount`, and `umount`; sources containing `payload.bin` also require `lpmake`, while sparse `super.img` files require `simg2img`.
 16. Wipe Android: Removes Android GPT partitions and expands `MULTIBOOT_POOL` to reclaim the space.
 
-### 5. Windows 11 KVM Guest Provisioning (arm64 & amd64)
+### 5. Windows 10/11 KVM Guest Provisioning (arm64 & amd64)
 
-Create a Windows 11 VM stored inside `shared/@libvirt` (`/var/lib/libvirt/images`):
+Create a Windows 10 or Windows 11 VM stored inside `shared/@libvirt` (`/var/lib/libvirt/images`). Windows 11 remains the default:
 
 ```bash
 sudo ./win11_vm.py --iso /srv/projects/Win11_24H2_English.iso --disk-gb 100 --ram-mb 12288 --vcpus 6
+sudo ./win11_vm.py --windows-version 10 --iso /srv/projects/Win10_22H2_English.iso --disk-gb 100
 ```
 
 When you hop to another host distro (for example, from Fedora KDE to Alpine Sway or Debian GNOME), register the existing VM into that host's `libvirtd` in one command:
@@ -263,7 +264,7 @@ The WSL2 and WSA modules are also covered by contract tests that verify rootfs m
 ├── multi_distro_installer.py   # Preflight, GPT/Btrfs setup, chroot bootstrap, Snapper & Secure Boot
 ├── multiboot_maint.py          # Interactive pool inspector, Snapper rollback, rEFInd sync & single-OS add
 ├── multiboot_distrobox.sh      # Cross-OS Distrobox launcher
-├── win11_vm.py                 # Dual-arch Windows 11 KVM guest provisioner & cross-distro VM registrar
+├── win11_vm.py                 # Dual-arch Windows 10/11 KVM guest provisioner & cross-distro VM registrar
 ├── wsl_multi_distro_installer.py # Windows-host WSL2 import, VHDX storage, and distro configuration
 ├── wsl_maint.py                # WSL2 export, mount, unmount, list, and removal commands
 ├── wsa_vhdx_packager.py        # WSA-compatible dynamic VHDX/zstd packaging and manifest generation

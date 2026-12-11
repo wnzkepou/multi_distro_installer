@@ -61,7 +61,7 @@ class MainWindow(QMainWindow):
             sections = (
                 ("Fresh Installer", FreshInstallerView(self.runner, str(root / "multi_distro_installer.py"))),
                 ("Pool & Maintenance", MaintenanceView(self.runner, str(root / "multiboot_maint.py"))),
-                ("Windows 11 KVM", KvmView(self.runner, str(root / "win11_vm.py"))),
+                ("Windows 10/11 KVM", KvmView(self.runner, str(root / "win11_vm.py"))),
             )
 
         for label, page in sections:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtWidgets import QFileDialog, QFormLayout, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QFileDialog, QFormLayout, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from gui.worker import CommandRunner
 
@@ -17,7 +17,12 @@ class KvmView(QWidget):
         self.iso = QLineEdit()
         browse = QPushButton("Browse...")
         browse.clicked.connect(self._browse)
-        form.addRow("Windows 11 ISO:", self.iso)
+        self.windows_version = QComboBox()
+        self.windows_version.addItems(["Windows 10", "Windows 11"])
+        self.windows_version.setCurrentIndex(1)
+        self.windows_version.currentTextChanged.connect(self._update_version)
+        form.addRow("Windows version:", self.windows_version)
+        form.addRow("Windows ISO:", self.iso)
         form.addRow("", browse)
         self.disk_size = QSpinBox()
         self.disk_size.setRange(40, 2048)
@@ -25,24 +30,35 @@ class KvmView(QWidget):
         self.disk_size.setSuffix(" GiB")
         form.addRow("Disk:", self.disk_size)
         layout.addLayout(form)
-        provision = QPushButton("Provision Windows 11 VM")
-        provision.clicked.connect(self._provision)
+        self.provision = QPushButton("Provision Windows 11 VM")
+        self.provision.clicked.connect(self._provision)
         register = QPushButton("Register existing VM")
         register.clicked.connect(lambda: self.runner.run_script(self.script_path, ["--register-only"], elevate=True))
-        layout.addWidget(provision)
+        layout.addWidget(self.provision)
         layout.addWidget(register)
         layout.addStretch()
 
     def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Select Windows 11 ISO", "", "ISO files (*.iso)")
+        version = self.windows_version.currentText()
+        path, _ = QFileDialog.getOpenFileName(self, f"Select {version} ISO", "", "ISO files (*.iso)")
         if path:
             self.iso.setText(path)
+
+    def _update_version(self, version: str) -> None:
+        self.provision.setText(f"Provision {version} VM")
 
     def _provision(self) -> None:
         if not Path(self.iso.text()).is_file():
             return
         self.runner.run_script(
             self.script_path,
-            ["--iso", self.iso.text(), "--disk-gb", str(self.disk_size.value())],
+            [
+                "--windows-version",
+                "10" if self.windows_version.currentIndex() == 0 else "11",
+                "--iso",
+                self.iso.text(),
+                "--disk-gb",
+                str(self.disk_size.value()),
+            ],
             elevate=True,
         )
