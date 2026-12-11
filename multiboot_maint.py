@@ -280,7 +280,7 @@ def discover_external_refind_targets(p_btrfs: str) -> list[dict[str, str]]:
                 for loader_path in sorted((efi_mount / "EFI").rglob("*.efi")):
                     relative = loader_path.relative_to(efi_mount).as_posix()
                     parts = Path(relative).parts
-                    if len(parts) < 3 or parts[1].lower() in {"microsoft", "refind", "boot"}:
+                    if len(parts) < 3 or parts[1].lower() in {"refind", "boot"}:
                         continue
                     partuuid = str(efi.get("partuuid") or "")
                     if not partuuid:
@@ -297,6 +297,7 @@ def discover_external_refind_targets(p_btrfs: str) -> list[dict[str, str]]:
                             "loader": f"/{relative}",
                             "partuuid": partuuid,
                             "label": _efi_target_label(relative),
+                            "windows": "true" if parts[1].lower() == "microsoft" else "false",
                         }
                     )
             finally:
@@ -351,17 +352,37 @@ def register_discovered_windows_guests(guests: list[dict[str, str]]) -> int:
     return registered
 
 
-def register_discovered_windows_installations(windows: list[dict[str, str]]) -> int:
+def register_discovered_windows_installations(
+    windows: list[dict[str, str]],
+    external_refind: list[dict[str, str]] | None = None,
+) -> int:
     from win11_vm import provision_windows_device_vm
 
     registered = 0
-    for system in windows:
-        version = system["version"]
-        if version not in WINDOWS_VERSIONS:
-            print(f"Warning: Could not identify Windows version on {system['device']}; skipping KVM import.")
+    candidates = [
+        {
+            "disk": system["disk"],
+            "version": system["version"],
+        }
+        for system in windows
+    ]
+    for target in external_refind or []:
+        if target.get("windows") != "true":
             continue
-        name = f"win{version}-{Path(system['disk']).name}"
-        if provision_windows_device_vm(name, Path(system["disk"]), version):
+        candidates.append({"disk": target["disk"], "version": "unknown"})
+
+    registered_disks: set[str] = set()
+    for candidate in candidates:
+        disk = candidate["disk"]
+        if disk in registered_disks:
+            continue
+        registered_disks.add(disk)
+        version = candidate["version"]
+        if version not in WINDOWS_VERSIONS:
+            version = "11"
+            print(f"Warning: Could not identify Windows release on {disk}; using the Windows 11 KVM profile.")
+        name = f"win{version}-{Path(disk).name}"
+        if provision_windows_device_vm(name, Path(disk), version):
             registered += 1
     return registered
 
@@ -402,9 +423,15 @@ def build_existing_android_refind_stanza(p_btrfs: str) -> str:
     )
 
 
-def build_windows_refind_stanzas(windows: list[dict[str, str]]) -> list[str]:
+def build_windows_refind_stanzas(
+    windows: list[dict[str, str]],
+    external_refind: list[dict[str, str]] | None = None,
+) -> list[str]:
     stanzas = []
+    external_windows_disks = {target["disk"] for target in external_refind or [] if target.get("windows") == "true"}
     for system in windows:
+        if system["disk"] in external_windows_disks:
+            continue
         partuuid = subprocess.check_output(
             ["blkid", "-s", "PARTUUID", "-o", "value", system["efi"]],
             text=True,
@@ -444,7 +471,7 @@ def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str
     if registered:
         print(f"Registered {registered} Windows 10/11 KVM guest(s) with libvirt.")
 
-    devices_registered = register_discovered_windows_installations(windows_devices)
+    devices_registered = register_discovered_windows_installations(windows_devices, external_refind)
     if devices_registered:
         print(f"Imported {devices_registered} Windows block-device installation(s) as KVM guests.")
 
@@ -998,9 +1025,9 @@ def sync_refind_kernels(
 
     if windows_devices is None:
         windows_devices = discover_windows_installations(_disk_for_partition(p_btrfs))
-    stanzas.extend(build_windows_refind_stanzas(windows_devices))
     if external_refind is None:
         external_refind = discover_external_refind_targets(p_btrfs)
+    stanzas.extend(build_windows_refind_stanzas(windows_devices, external_refind))
     stanzas.extend(build_external_refind_stanzas(external_refind))
 
     refind_conf.parent.mkdir(parents=True, exist_ok=True)

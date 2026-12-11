@@ -281,6 +281,42 @@ class WindowsVmTests(unittest.TestCase):
         self.assertIn("volume external", stanza[1])
         self.assertIn("loader /EFI/ubuntu/shimx64.efi", stanza[2])
 
+    def test_windows_efi_target_is_registered_as_kvm(self):
+        targets = [
+            {
+                "disk": "/dev/sda",
+                "efi": "/dev/sda1",
+                "loader": "/EFI/Microsoft/Boot/bootmgfw.efi",
+                "partuuid": "windows",
+                "label": "Windows",
+                "windows": "true",
+            }
+        ]
+        with patch.object(win11_vm, "provision_windows_device_vm") as provision:
+            count = multiboot_maint.register_discovered_windows_installations([], targets)
+
+        self.assertEqual(count, 1)
+        provision.assert_called_once_with("win11-sda", Path("/dev/sda"), "11")
+
+    def test_windows_efi_target_is_not_duplicated_in_refind(self):
+        windows = [{"disk": "/dev/sda", "efi": "/dev/sda1", "version": "11"}]
+        external = [
+            {
+                "disk": "/dev/sda",
+                "efi": "/dev/sda1",
+                "loader": "/EFI/Microsoft/Boot/bootmgfw.efi",
+                "partuuid": "windows",
+                "label": "Windows",
+                "windows": "true",
+            }
+        ]
+
+        direct = multiboot_maint.build_windows_refind_stanzas(windows, external)
+        external_stanzas = multiboot_maint.build_external_refind_stanzas(external)
+
+        self.assertEqual(direct, [])
+        self.assertIn('menuentry "Windows (/dev/sda)"', external_stanzas[0])
+
 
 if __name__ == "__main__":
     unittest.main()
