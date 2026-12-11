@@ -45,6 +45,7 @@ from win11_vm import WINDOWS_MOUNT, WINDOWS_VERSIONS, _disk_for_partition, regis
 POOL_MNT = Path("/mnt/multiboot_maint_pool")
 EFI_MNT = Path("/mnt/multiboot_maint_efi")
 BOOT_MNT = Path("/mnt/multiboot_maint_boot")
+EXTERNAL_OS_MOUNT = Path("/mnt/multiboot_external_os")
 
 
 def find_partitions():
@@ -114,26 +115,37 @@ def discover_windows_kvm_guests() -> list[dict[str, str]]:
     return guests
 
 
-def _lsblk_windows_partitions() -> list[dict]:
+def _lsblk_block_devices() -> list[dict]:
     output = subprocess.check_output(
         [
             "lsblk",
             "-J",
             "-o",
-            "PATH,TYPE,FSTYPE,LABEL,PARTLABEL,PARTUUID,PKNAME,MOUNTPOINTS",
+            "PATH,TYPE,FSTYPE,LABEL,PARTLABEL,PARTUUID,PKNAME,PTTYPE,MOUNTPOINTS",
         ],
         text=True,
     )
-    partitions: list[dict] = []
+    return json.loads(output).get("blockdevices", [])
+
+
+def _flatten_block_devices(rows: list[dict]) -> list[dict]:
+    devices: list[dict] = []
 
     def collect(rows: list[dict]) -> None:
-        for row in rows:
-            if row.get("type") == "part" and str(row.get("path", "")).startswith("/dev/"):
-                partitions.append(row)
-            collect(row.get("children") or [])
+        for device in rows:
+            devices.append(device)
+            collect(device.get("children") or [])
 
-    collect(json.loads(output).get("blockdevices", []))
-    return partitions
+    collect(rows)
+    return devices
+
+
+def _lsblk_windows_partitions() -> list[dict]:
+    return [
+        device
+        for device in _flatten_block_devices(_lsblk_block_devices())
+        if device.get("type") == "part" and str(device.get("path", "")).startswith("/dev/")
+    ]
 
 
 def _mount_read_only(device: str, mount_point: Path) -> bool:
@@ -161,7 +173,7 @@ def _windows_version_from_ntoskrnl(root: Path) -> str:
     return "11" if int(match.group(1)) >= 22000 else "10"
 
 
-def discover_windows_installations() -> list[dict[str, str]]:
+def discover_windows_installations(excluded_disk: str | None = None) -> list[dict[str, str]]:
     partitions = _lsblk_windows_partitions()
     efi_candidates = [
         partition for partition in partitions if str(partition.get("fstype", "")).lower() in {"vfat", "fat32"}
@@ -177,6 +189,8 @@ def discover_windows_installations() -> list[dict[str, str]]:
         device = str(partition["path"])
         parent = partition.get("pkname")
         disk = f"/dev/{parent}" if parent else _disk_for_partition(device)
+        if disk == excluded_disk:
+            continue
         mountpoints = partition.get("mountpoints") or []
         root_mount = next((Path(path) for path in mountpoints if path), None)
         mounted_here = False
@@ -224,11 +238,102 @@ def discover_windows_installations() -> list[dict[str, str]]:
     return windows
 
 
+def _efi_target_label(loader: str) -> str:
+    parts = Path(loader).parts
+    efi_index = parts.index("EFI") if "EFI" in parts else -1
+    if efi_index >= 0 and len(parts) > efi_index + 2:
+        vendor = parts[efi_index + 1]
+        if vendor.lower() == "microsoft":
+            return "Windows"
+        if vendor.lower() == "android":
+            return "Android"
+        return f"{vendor.replace('_', ' ').replace('-', ' ').title()} Linux"
+    return "External OS"
+
+
+def discover_external_refind_targets(p_btrfs: str) -> list[dict[str, str]]:
+    if not p_btrfs:
+        return []
+
+    target_disk = _disk_for_partition(p_btrfs)
+    targets: list[dict[str, str]] = []
+    for disk in _lsblk_block_devices():
+        disk_device = str(disk.get("path", ""))
+        if disk.get("type") != "disk" or disk_device == target_disk or str(disk.get("pttype", "")).lower() != "gpt":
+            continue
+
+        efi_partitions = [
+            child
+            for child in disk.get("children", [])
+            if child.get("type") == "part" and str(child.get("fstype", "")).lower() in {"vfat", "fat32"}
+        ]
+        for efi in efi_partitions:
+            efi_device = str(efi["path"])
+            mountpoints = efi.get("mountpoints") or []
+            efi_mount = next((Path(path) for path in mountpoints if path), None)
+            mounted_here = False
+            try:
+                if efi_mount is None:
+                    efi_mount = EXTERNAL_OS_MOUNT
+                    mounted_here = _mount_read_only(efi_device, efi_mount)
+
+                for loader_path in sorted((efi_mount / "EFI").rglob("*.efi")):
+                    relative = loader_path.relative_to(efi_mount).as_posix()
+                    parts = Path(relative).parts
+                    if len(parts) < 3 or parts[1].lower() in {"microsoft", "refind", "boot"}:
+                        continue
+                    partuuid = str(efi.get("partuuid") or "")
+                    if not partuuid:
+                        partuuid = subprocess.check_output(
+                            ["blkid", "-s", "PARTUUID", "-o", "value", efi_device],
+                            text=True,
+                        ).strip()
+                    if not partuuid:
+                        continue
+                    targets.append(
+                        {
+                            "disk": disk_device,
+                            "efi": efi_device,
+                            "loader": f"/{relative}",
+                            "partuuid": partuuid,
+                            "label": _efi_target_label(relative),
+                        }
+                    )
+            finally:
+                if mounted_here and efi_mount is not None and os.path.ismount(efi_mount):
+                    run(["umount", str(efi_mount)])
+
+    targets.sort(key=lambda target: (target["disk"], target["loader"]))
+    return targets
+
+
+def build_external_refind_stanzas(targets: list[dict[str, str]]) -> list[str]:
+    stanzas = []
+    seen: set[tuple[str, str]] = set()
+    for target in targets:
+        key = (target["partuuid"], target["loader"])
+        if key in seen:
+            continue
+        seen.add(key)
+        stanzas.extend(
+            [
+                f'menuentry "{target["label"]} ({target["disk"]})" {{',
+                f"    volume {target['partuuid']}",
+                f"    loader {target['loader']}",
+                "}",
+                "",
+            ]
+        )
+    return stanzas
+
+
 def discover_existing_systems(p_btrfs: str) -> dict[str, list]:
+    target_disk = _disk_for_partition(p_btrfs) if p_btrfs else None
     systems: dict[str, list] = {
         "linux": list_installed_os_folders(),
         "windows": discover_windows_kvm_guests(),
-        "windows_devices": discover_windows_installations(),
+        "windows_devices": discover_windows_installations(target_disk),
+        "external_refind": discover_external_refind_targets(p_btrfs),
         "android": [],
     }
     if p_btrfs:
@@ -326,12 +431,14 @@ def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str
     android_count = len(systems["android"])
     windows_guests = systems["windows"]
     windows_devices = systems["windows_devices"]
+    external_refind = systems["external_refind"]
 
     print(
         "Detected existing systems: "
         f"{linux_count} Linux, {android_count} Android, "
         f"{len(windows_guests)} Windows 10/11 KVM guest(s), "
-        f"{len(windows_devices)} Windows installation(s) on block devices."
+        f"{len(windows_devices)} Windows installation(s) on block devices, "
+        f"{len(external_refind)} external EFI target(s)."
     )
     registered = register_discovered_windows_guests(windows_guests)
     if registered:
@@ -341,7 +448,7 @@ def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str
     if devices_registered:
         print(f"Imported {devices_registered} Windows block-device installation(s) as KVM guests.")
 
-    sync_refind_kernels(p_efi, p_boot, p_btrfs, windows_devices)
+    sync_refind_kernels(p_efi, p_boot, p_btrfs, windows_devices, external_refind)
 
 
 def is_os_currently_booted(os_id: str) -> bool:
@@ -776,6 +883,7 @@ def sync_refind_kernels(
     p_boot: str,
     p_btrfs: str,
     windows_devices: list[dict[str, str]] | None = None,
+    external_refind: list[dict[str, str]] | None = None,
 ):
     if not p_efi:
         print("EFI partition not found.")
@@ -889,8 +997,11 @@ def sync_refind_kernels(
             stanzas.extend([android_stanza.rstrip(), ""])
 
     if windows_devices is None:
-        windows_devices = discover_windows_installations()
+        windows_devices = discover_windows_installations(_disk_for_partition(p_btrfs))
     stanzas.extend(build_windows_refind_stanzas(windows_devices))
+    if external_refind is None:
+        external_refind = discover_external_refind_targets(p_btrfs)
+    stanzas.extend(build_external_refind_stanzas(external_refind))
 
     refind_conf.parent.mkdir(parents=True, exist_ok=True)
     refind_conf.write_text("\n".join(stanzas))

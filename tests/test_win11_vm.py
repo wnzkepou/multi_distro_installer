@@ -218,6 +218,69 @@ class WindowsVmTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "must use GPT"):
                 win11_vm.resolve_windows_block_device("/dev/sda")
 
+    def test_external_refind_targets_exclude_target_disk(self):
+        disks = [
+            {
+                "path": "/dev/nvme0n1",
+                "type": "disk",
+                "pttype": "gpt",
+                "children": [
+                    {
+                        "path": "/dev/nvme0n1p1",
+                        "type": "part",
+                        "fstype": "vfat",
+                        "partuuid": "target",
+                    }
+                ],
+            },
+            {
+                "path": "/dev/sda",
+                "type": "disk",
+                "pttype": "gpt",
+                "children": [
+                    {
+                        "path": "/dev/sda1",
+                        "type": "part",
+                        "fstype": "vfat",
+                        "partuuid": "external",
+                    }
+                ],
+            },
+        ]
+        with TemporaryDirectory() as temp_dir:
+            mount_root = Path(temp_dir)
+            loader = mount_root / "EFI" / "ubuntu" / "shimx64.efi"
+            loader.parent.mkdir(parents=True)
+            loader.write_bytes(b"efi")
+
+            with (
+                patch.object(multiboot_maint, "_lsblk_block_devices", return_value=disks),
+                patch.object(multiboot_maint, "_disk_for_partition", return_value="/dev/nvme0n1"),
+                patch.object(multiboot_maint, "_mount_read_only", return_value=False),
+                patch.object(multiboot_maint, "EXTERNAL_OS_MOUNT", mount_root),
+            ):
+                targets = multiboot_maint.discover_external_refind_targets("/dev/nvme0n1p3")
+
+        self.assertEqual([target["disk"] for target in targets], ["/dev/sda"])
+        self.assertEqual(targets[0]["loader"], "/EFI/ubuntu/shimx64.efi")
+        self.assertEqual(targets[0]["label"], "Ubuntu Linux")
+
+    def test_builds_external_refind_stanza(self):
+        targets = [
+            {
+                "disk": "/dev/sda",
+                "efi": "/dev/sda1",
+                "loader": "/EFI/ubuntu/shimx64.efi",
+                "partuuid": "external",
+                "label": "Ubuntu Linux",
+            }
+        ]
+        stanza = multiboot_maint.build_external_refind_stanzas(targets)
+
+        self.assertIn('menuentry "Ubuntu Linux (/dev/sda)"', stanza[0])
+        self.assertIn("volume external", stanza[1])
+        self.assertIn("loader /EFI/ubuntu/shimx64.efi", stanza[2])
+
 
 if __name__ == "__main__":
     unittest.main()
