@@ -190,11 +190,11 @@ class WindowsVmTests(unittest.TestCase):
             patch.object(win11_vm, "_device_mountpoints", return_value=["/mnt/windows"]),
             self.assertRaisesRegex(RuntimeError, "Refusing to attach mounted block device"),
         ):
-            win11_vm.provision_windows_device_vm("win11-sda", Path("/dev/sda4"), "11")
+            win11_vm.provision_windows_device_vm("win11-sda", Path("/dev/sda"), "11")
 
     def test_resolves_windows_disk_to_largest_ntfs_partition(self):
         lsblk_json = (
-            '{"blockdevices":[{"path":"/dev/sda","type":"disk","children":[{"path":"/dev/sda1",'
+            '{"blockdevices":[{"path":"/dev/sda","type":"disk","pttype":"gpt","children":[{"path":"/dev/sda1",'
             '"type":"part","fstype":"vfat","size":"536870912"},{"path":"/dev/sda4","type":"part",'
             '"fstype":"ntfs","size":"107374182400"},{"path":"/dev/sda5","type":"part","fstype":"ntfs",'
             '"size":"1073741824"}]}]}'
@@ -205,6 +205,18 @@ class WindowsVmTests(unittest.TestCase):
         self.assertEqual(resolved["device"], "/dev/sda4")
         self.assertEqual(resolved["disk"], "/dev/sda")
         self.assertEqual(resolved["efi"], "/dev/sda1")
+
+    def test_rejects_partition_as_windows_device(self):
+        lsblk_json = '{"blockdevices":[{"path":"/dev/sda4","type":"part","fstype":"ntfs","pttype":null}]}'
+        with patch.object(win11_vm.subprocess, "check_output", return_value=lsblk_json):
+            with self.assertRaisesRegex(RuntimeError, "whole block device"):
+                win11_vm.resolve_windows_block_device("/dev/sda4")
+
+    def test_rejects_non_gpt_windows_disk(self):
+        lsblk_json = '{"blockdevices":[{"path":"/dev/sda","type":"disk","pttype":"dos","children":[]}]}'
+        with patch.object(win11_vm.subprocess, "check_output", return_value=lsblk_json):
+            with self.assertRaisesRegex(RuntimeError, "must use GPT"):
+                win11_vm.resolve_windows_block_device("/dev/sda")
 
 
 if __name__ == "__main__":

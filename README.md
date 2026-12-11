@@ -213,7 +213,7 @@ sudo ./multiboot_maint.py
 1. Inspect Pool & Snapshots: Lists `shared/` and `<os_id>/` subvolumes, marks the currently booted OS, and shows Snapper snapshot IDs when available (Fedora and Debian).
 2. Atomic Snapper Rollback: Moves `<os_id>/@` aside to `@_pre_rollback_<timestamp>` and snapshots your chosen Fedora or Debian Snapper ID into `<os_id>/@`.
 3. Wipe Single OS: Deletes all snapshots, subvolumes, swapfile, and rEFInd stanza for one Linux OS, or removes Android GPT partitions and reclaims their space; shared data remains untouched.
-4. Detect Existing Systems & Sync rEFInd: Discovers Linux systems in the pool, Android partitions, portable Windows 10/11 guests, and Windows installations on any block device. It adds Linux/Android/Windows boot entries to `refind.conf`, and imports detected Windows installations as raw-disk KVM guests. NVMe devices retain native-I/O optimizations; mounted disks are refused.
+4. Detect Existing Systems & Sync rEFInd: Discovers Linux systems in the pool, Android partitions, portable Windows 10/11 guests, and Windows installations on any GPT block device. It adds Linux/Android/Windows boot entries to `refind.conf`, and imports detected Windows installations as raw whole-disk KVM guests. NVMe devices retain native-I/O optimizations; mounted disks are refused.
 5. Add / Reinstall Single OS: Deploys a new Linux distro folder, or installs/reinstalls Android using the selected image source. Linux installs use your existing enrolled MOK keys.
 6. Enable Alpine Community Repositories: Updates the repository configuration and package indexes for every installed Alpine system.
 7. Install / Enable Snap: Installs `snapd` and enables `snapd.socket` for all installed Fedora and Debian systems.
@@ -234,7 +234,7 @@ Create a Windows 10 or Windows 11 VM stored inside `shared/@libvirt` (`/var/lib/
 ```bash
 sudo ./win11_vm.py --iso /srv/projects/Win11_24H2_English.iso --disk-gb 100 --ram-mb 12288 --vcpus 6
 sudo ./win11_vm.py --windows-version 10 --iso /srv/projects/Win10_22H2_English.iso --disk-gb 100
-sudo ./win11_vm.py --windows-version 11 --windows-device /dev/nvme0n1p4
+sudo ./win11_vm.py --windows-version 11 --windows-device /dev/nvme0n1
 sudo ./win11_vm.py --windows-version 11 --windows-device /dev/sda
 ```
 

@@ -256,7 +256,7 @@ def register_discovered_windows_installations(windows: list[dict[str, str]]) -> 
             print(f"Warning: Could not identify Windows version on {system['device']}; skipping KVM import.")
             continue
         name = f"win{version}-{Path(system['disk']).name}"
-        if provision_windows_device_vm(name, Path(system["device"]), version):
+        if provision_windows_device_vm(name, Path(system["disk"]), version):
             registered += 1
     return registered
 

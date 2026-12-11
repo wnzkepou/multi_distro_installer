@@ -25,7 +25,7 @@ class KvmView(QWidget):
         form.addRow("Windows version:", self.windows_version)
         form.addRow("Windows ISO:", self.iso)
         form.addRow("", browse)
-        form.addRow("Existing Windows block device:", self.windows_device)
+        form.addRow("Existing Windows GPT disk:", self.windows_device)
         self.disk_size = QSpinBox()
         self.disk_size.setRange(40, 2048)
         self.disk_size.setValue(80)
