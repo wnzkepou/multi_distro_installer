@@ -15,6 +15,7 @@ class KvmView(QWidget):
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.iso = QLineEdit()
+        self.nvme_partition = QLineEdit()
         browse = QPushButton("Browse...")
         browse.clicked.connect(self._browse)
         self.windows_version = QComboBox()
@@ -24,6 +25,7 @@ class KvmView(QWidget):
         form.addRow("Windows version:", self.windows_version)
         form.addRow("Windows ISO:", self.iso)
         form.addRow("", browse)
+        form.addRow("Existing NVMe partition:", self.nvme_partition)
         self.disk_size = QSpinBox()
         self.disk_size.setRange(40, 2048)
         self.disk_size.setValue(80)
@@ -48,17 +50,19 @@ class KvmView(QWidget):
         self.provision.setText(f"Provision {version} VM")
 
     def _provision(self) -> None:
-        if not Path(self.iso.text()).is_file():
+        nvme_partition = self.nvme_partition.text().strip()
+        if nvme_partition:
+            source_args = ["--nvme-partition", nvme_partition]
+        elif Path(self.iso.text()).is_file():
+            source_args = ["--iso", self.iso.text(), "--disk-gb", str(self.disk_size.value())]
+        else:
             return
         self.runner.run_script(
             self.script_path,
             [
                 "--windows-version",
                 "10" if self.windows_version.currentIndex() == 0 else "11",
-                "--iso",
-                self.iso.text(),
-                "--disk-gb",
-                str(self.disk_size.value()),
+                *source_args,
             ],
             elevate=True,
         )

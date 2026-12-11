@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import getpass
+import json
 import os
 import re
 import shutil
@@ -39,7 +40,7 @@ from multiboot_common import (
 from multiboot_common import (
     run_command as run,
 )
-from win11_vm import WINDOWS_VERSIONS, register_existing_vm
+from win11_vm import WINDOWS_NVME_MOUNT, WINDOWS_VERSIONS, register_existing_vm
 
 POOL_MNT = Path("/mnt/multiboot_maint_pool")
 EFI_MNT = Path("/mnt/multiboot_maint_efi")
@@ -113,10 +114,118 @@ def discover_windows_kvm_guests() -> list[dict[str, str]]:
     return guests
 
 
+def _lsblk_nvme_partitions() -> list[dict]:
+    output = subprocess.check_output(
+        [
+            "lsblk",
+            "-J",
+            "-o",
+            "PATH,TYPE,FSTYPE,LABEL,PARTLABEL,PARTUUID,MOUNTPOINTS",
+        ],
+        text=True,
+    )
+    partitions: list[dict] = []
+
+    def collect(rows: list[dict]) -> None:
+        for row in rows:
+            if row.get("type") == "part" and str(row.get("path", "")).startswith("/dev/nvme"):
+                partitions.append(row)
+            collect(row.get("children") or [])
+
+    collect(json.loads(output).get("blockdevices", []))
+    return partitions
+
+
+def _mount_read_only(device: str, mount_point: Path) -> bool:
+    mounted_here = False
+    mount_point.mkdir(parents=True, exist_ok=True)
+    if not os.path.ismount(mount_point):
+        run(["mount", "-o", "ro", device, str(mount_point)])
+        mounted_here = True
+    return mounted_here
+
+
+def _windows_version_from_ntoskrnl(root: Path) -> str:
+    ntoskrnl = root / "Windows" / "System32" / "ntoskrnl.exe"
+    if not ntoskrnl.is_file() or shutil.which("strings") is None:
+        return "unknown"
+    result = subprocess.run(
+        ["strings", "-el", str(ntoskrnl)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    match = re.search(r"\b10\.0\.(\d{5})\b", result.stdout)
+    if not match:
+        return "unknown"
+    return "11" if int(match.group(1)) >= 22000 else "10"
+
+
+def discover_windows_nvme_installations() -> list[dict[str, str]]:
+    partitions = _lsblk_nvme_partitions()
+    efi_candidates = [
+        partition for partition in partitions if str(partition.get("fstype", "")).lower() in {"vfat", "fat32"}
+    ]
+    windows_candidates = [
+        partition for partition in partitions if str(partition.get("fstype", "")).lower() in {"ntfs", "ntfs3"}
+    ]
+    if not windows_candidates:
+        return []
+
+    windows: list[dict[str, str]] = []
+    for partition in windows_candidates:
+        device = str(partition["path"])
+        disk = device.rsplit("p", 1)[0]
+        mountpoints = partition.get("mountpoints") or []
+        root_mount = next((Path(path) for path in mountpoints if path), None)
+        mounted_here = False
+        try:
+            if root_mount is None:
+                root_mount = WINDOWS_NVME_MOUNT
+                mounted_here = _mount_read_only(device, root_mount)
+            if not (root_mount / "Windows" / "System32" / "config" / "SYSTEM").is_file():
+                continue
+
+            efi_device = ""
+            for efi in efi_candidates:
+                if str(efi["path"]).rsplit("p", 1)[0] != disk:
+                    continue
+                efi_mountpoints = efi.get("mountpoints") or []
+                efi_mount = next((Path(path) for path in efi_mountpoints if path), None)
+                efi_mounted_here = False
+                try:
+                    if efi_mount is None:
+                        efi_mount = WINDOWS_NVME_MOUNT / "efi"
+                        efi_mounted_here = _mount_read_only(str(efi["path"]), efi_mount)
+                    if (efi_mount / "EFI" / "Microsoft" / "Boot" / "bootmgfw.efi").is_file():
+                        efi_device = str(efi["path"])
+                        break
+                finally:
+                    if efi_mounted_here and efi_mount is not None and os.path.ismount(efi_mount):
+                        run(["umount", str(efi_mount)])
+
+            if not efi_device:
+                continue
+
+            windows.append(
+                {
+                    "device": device,
+                    "disk": disk,
+                    "efi": efi_device,
+                    "version": _windows_version_from_ntoskrnl(root_mount),
+                }
+            )
+        finally:
+            if mounted_here and root_mount is not None and os.path.ismount(root_mount):
+                run(["umount", str(root_mount)])
+    return windows
+
+
 def discover_existing_systems(p_btrfs: str) -> dict[str, list]:
     systems: dict[str, list] = {
         "linux": list_installed_os_folders(),
         "windows": discover_windows_kvm_guests(),
+        "windows_nvme": discover_windows_nvme_installations(),
         "android": [],
     }
     if p_btrfs:
@@ -131,6 +240,21 @@ def register_discovered_windows_guests(guests: list[dict[str, str]]) -> int:
     for guest in guests:
         register_existing_vm(guest["name"])
         registered += 1
+    return registered
+
+
+def register_discovered_windows_nvme_installations(windows: list[dict[str, str]]) -> int:
+    from win11_vm import provision_windows_nvme_vm
+
+    registered = 0
+    for system in windows:
+        version = system["version"]
+        if version not in WINDOWS_VERSIONS:
+            print(f"Warning: Could not identify Windows version on {system['device']}; skipping KVM import.")
+            continue
+        name = f"win{version}-{Path(system['disk']).name}"
+        if provision_windows_nvme_vm(name, Path(system["device"]), version):
+            registered += 1
     return registered
 
 
@@ -170,22 +294,51 @@ def build_existing_android_refind_stanza(p_btrfs: str) -> str:
     )
 
 
+def build_windows_nvme_refind_stanzas(windows: list[dict[str, str]]) -> list[str]:
+    stanzas = []
+    for system in windows:
+        partuuid = subprocess.check_output(
+            ["blkid", "-s", "PARTUUID", "-o", "value", system["efi"]],
+            text=True,
+        ).strip()
+        if not partuuid:
+            continue
+        version = system["version"]
+        label = f"Windows {version}" if version in WINDOWS_VERSIONS else "Windows"
+        stanzas.extend(
+            [
+                f'menuentry "{label} ({system["disk"]})" {{',
+                f"    volume {partuuid}",
+                "    loader /EFI/Microsoft/Boot/bootmgfw.efi",
+                "}",
+                "",
+            ]
+        )
+    return stanzas
+
+
 def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str) -> None:
     systems = discover_existing_systems(p_btrfs)
     linux_count = len(systems["linux"])
     android_count = len(systems["android"])
     windows_guests = systems["windows"]
+    windows_nvme = systems["windows_nvme"]
 
     print(
         "Detected existing systems: "
         f"{linux_count} Linux, {android_count} Android, "
-        f"{len(windows_guests)} Windows 10/11 KVM guest(s)."
+        f"{len(windows_guests)} Windows 10/11 KVM guest(s), "
+        f"{len(windows_nvme)} Windows NVMe installation(s)."
     )
     registered = register_discovered_windows_guests(windows_guests)
     if registered:
         print(f"Registered {registered} Windows 10/11 KVM guest(s) with libvirt.")
 
-    sync_refind_kernels(p_efi, p_boot, p_btrfs)
+    nvme_registered = register_discovered_windows_nvme_installations(windows_nvme)
+    if nvme_registered:
+        print(f"Imported {nvme_registered} Windows NVMe installation(s) as KVM guests.")
+
+    sync_refind_kernels(p_efi, p_boot, p_btrfs, windows_nvme)
 
 
 def is_os_currently_booted(os_id: str) -> bool:
@@ -615,7 +768,12 @@ def wipe_android(p_efi: str, p_btrfs: str) -> None:
             run(["umount", str(EFI_MNT)])
 
 
-def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
+def sync_refind_kernels(
+    p_efi: str,
+    p_boot: str,
+    p_btrfs: str,
+    windows_nvme: list[dict[str, str]] | None = None,
+):
     if not p_efi:
         print("EFI partition not found.")
         return
@@ -726,6 +884,10 @@ def sync_refind_kernels(p_efi: str, p_boot: str, p_btrfs: str):
         android_stanza = build_existing_android_refind_stanza(p_btrfs)
         if android_stanza:
             stanzas.extend([android_stanza.rstrip(), ""])
+
+    if windows_nvme is None:
+        windows_nvme = discover_windows_nvme_installations()
+    stanzas.extend(build_windows_nvme_refind_stanzas(windows_nvme))
 
     refind_conf.parent.mkdir(parents=True, exist_ok=True)
     refind_conf.write_text("\n".join(stanzas))

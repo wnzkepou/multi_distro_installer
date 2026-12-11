@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from multiboot_common import run_command as run
 
 LIBVIRT_IMAGES = Path("/var/lib/libvirt/images")
 VIRTIO_ISO = LIBVIRT_IMAGES / "virtio-win.iso"
+WINDOWS_NVME_MOUNT = Path("/mnt/multiboot_windows_nvme")
 WINDOWS_VERSIONS = {
     "10": {"driver_dir": "w10", "osinfo": "win10"},
     "11": {"driver_dir": "w11", "osinfo": "win11"},
@@ -195,6 +197,129 @@ def register_existing_vm(vm_name: str):
     print(f"[OK] Registered '{vm_name}' into current host libvirtd from {xml_backup}.")
 
 
+def _nvme_disk_for_partition(device: str) -> str:
+    parent = subprocess.check_output(["lsblk", "-no", "PKNAME", device], text=True).strip()
+    if not parent:
+        raise RuntimeError(f"Unable to resolve the NVMe disk containing {device}")
+    return f"/dev/{parent}"
+
+
+def _device_mountpoints(device: str) -> list[str]:
+    output = subprocess.check_output(
+        ["lsblk", "-J", "-o", "PATH,MOUNTPOINTS", device],
+        text=True,
+    )
+    data = json.loads(output)
+    mountpoints: list[str] = []
+
+    def collect(rows: list[dict]) -> None:
+        for row in rows:
+            mountpoints.extend(mountpoint for mountpoint in row.get("mountpoints") or [] if mountpoint)
+            collect(row.get("children") or [])
+
+    collect(data.get("blockdevices", []))
+    return mountpoints
+
+
+def provision_windows_nvme_vm(
+    vm_name: str,
+    windows_partition: Path,
+    windows_version: str,
+) -> bool:
+    if windows_version not in WINDOWS_VERSIONS:
+        raise ValueError(f"Unsupported Windows version '{windows_version}'")
+
+    device = windows_partition.as_posix()
+    if not device.startswith("/dev/nvme"):
+        raise ValueError(f"Windows NVMe partition required, got '{device}'")
+
+    disk = _nvme_disk_for_partition(device)
+    mounted = _device_mountpoints(disk)
+    if mounted:
+        raise RuntimeError(f"Refusing to attach mounted NVMe disk {disk}: {', '.join(mounted)}")
+
+    if not shutil.which("virt-install"):
+        sys.exit("Error: 'virt-install' not found. Install virt-install / virtinst on this host.")
+
+    existing = subprocess.run(
+        ["virsh", "dominfo", vm_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if existing.returncode == 0:
+        print(f"[OK] Windows NVMe KVM guest '{vm_name}' is already registered.")
+        return False
+
+    ensure_libvirt_ready()
+    arch = get_vm_arch_spec()
+    code_fw, vars_tmpl = locate_uefi_firmware(arch["family"])
+    shared_vars = LIBVIRT_IMAGES / f"{vm_name}_VARS.fd"
+    if shared_vars.exists():
+        sys.exit(f"Error: NVRAM file {shared_vars} already exists. Choose a new VM name.")
+
+    shutil.copy2(vars_tmpl, shared_vars)
+    boot_arg = f"uefi,loader={code_fw},loader.readonly=yes,loader.type=pflash,nvram={shared_vars}"
+    cmd = [
+        "virt-install",
+        "--name",
+        vm_name,
+        "--arch",
+        arch["libvirt_arch"],
+        "--machine",
+        arch["machine"],
+        "--virt-type",
+        "kvm",
+        "--cpu",
+        "host-passthrough",
+        "--vcpus",
+        "4",
+        "--memory",
+        "8192",
+        "--boot",
+        boot_arg,
+        "--tpm",
+        f"backend.type=emulator,backend.version=2.0,model={arch['tpm_model']}",
+        "--controller",
+        "type=scsi,model=virtio-scsi",
+        "--disk",
+        f"path={disk},format=raw,bus=scsi,cache=none,io=native",
+        "--network",
+        "network=default,model=virtio",
+        "--graphics",
+        "spice,listen=127.0.0.1",
+        "--video",
+        "virtio",
+        "--channel",
+        "spicevmc",
+        "--input",
+        "type=tablet,bus=usb",
+        "--input",
+        "type=keyboard,bus=usb",
+        "--metadata",
+        f"title=Windows {windows_version} (NVMe)",
+        "--osinfo",
+        WINDOWS_VERSIONS[windows_version]["osinfo"],
+        "--import",
+        "--noautoconsole",
+    ]
+
+    print(f"\n=== Importing Windows {windows_version} from {disk} as KVM Guest '{vm_name}' ===")
+    try:
+        run(cmd)
+        xml_dump = subprocess.check_output(["virsh", "dumpxml", vm_name], text=True)
+        (LIBVIRT_IMAGES / f"{vm_name}.xml").write_text(xml_dump, encoding="utf-8")
+    except Exception:
+        shared_vars.unlink(missing_ok=True)
+        raise
+
+    print(f"\n=== Windows {windows_version} NVMe VM Created ===")
+    print(f"  NVMe Disk : {disk} (raw passthrough)")
+    print(f"  UEFI NVRAM : {shared_vars}")
+    print(f"\nConnect console via: virt-viewer {vm_name}  (or open virt-manager)")
+    return True
+
+
 def provision_windows_vm(
     vm_name: str,
     windows_iso: Path,
@@ -330,6 +455,11 @@ def main():
     )
     parser.add_argument("--name", help="VM domain name (default: win<version>-<architecture>)")
     parser.add_argument("--iso", type=Path, help=f"Path to the Windows {arch['family']} installation ISO")
+    parser.add_argument(
+        "--nvme-partition",
+        type=Path,
+        help="Import an existing Windows installation from an NVMe partition",
+    )
     parser.add_argument("--disk-gb", type=int, default=80, help="Virtual NVMe disk size in GiB (default: 80)")
     parser.add_argument("--ram-mb", type=int, default=8192, help="Guest RAM in MiB (default: 8192)")
     parser.add_argument("--vcpus", type=int, default=4, help="Number of host-passthrough vCPUs (default: 4)")
@@ -344,6 +474,8 @@ def main():
 
     if args.register_only:
         register_existing_vm(args.name)
+    elif args.nvme_partition:
+        provision_windows_nvme_vm(args.name, args.nvme_partition, args.windows_version)
     else:
         if not args.iso:
             iso_input = input(f"Enter full path to Windows {args.windows_version} ({arch['family']}) ISO: ").strip()

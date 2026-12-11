@@ -79,6 +79,81 @@ class WindowsVmTests(unittest.TestCase):
         self.assertIn("loader   /EFI/android/kernel", stanza)
         self.assertIn("androidboot.boot_devices=test", stanza)
 
+    def test_discovers_windows_nvme_installation(self):
+        partitions = [
+            {
+                "path": "/dev/nvme0n1p1",
+                "type": "part",
+                "fstype": "vfat",
+                "mountpoints": [],
+            },
+            {
+                "path": "/dev/nvme0n1p4",
+                "type": "part",
+                "fstype": "ntfs",
+                "mountpoints": [],
+            },
+        ]
+        with TemporaryDirectory() as temp_dir:
+            mount_root = Path(temp_dir)
+            windows_root = mount_root / "Windows" / "System32" / "config"
+            windows_root.mkdir(parents=True)
+            (windows_root / "SYSTEM").write_bytes(b"system")
+            efi_boot = mount_root / "efi" / "EFI" / "Microsoft" / "Boot"
+            efi_boot.mkdir(parents=True)
+            (efi_boot / "bootmgfw.efi").write_bytes(b"boot")
+
+            def mount_device(device, target):
+                if device == "/dev/nvme0n1p4":
+                    return False
+                return False
+
+            with (
+                patch.object(multiboot_maint, "_lsblk_nvme_partitions", return_value=partitions),
+                patch.object(multiboot_maint, "_mount_read_only", side_effect=mount_device),
+                patch.object(multiboot_maint, "_windows_version_from_ntoskrnl", return_value="11"),
+                patch.object(multiboot_maint, "WINDOWS_NVME_MOUNT", mount_root),
+            ):
+                systems = multiboot_maint.discover_windows_nvme_installations()
+
+        self.assertEqual(systems[0]["device"], "/dev/nvme0n1p4")
+        self.assertEqual(systems[0]["efi"], "/dev/nvme0n1p1")
+        self.assertEqual(systems[0]["version"], "11")
+
+    def test_lsblk_nvme_partition_discovery_flattens_children(self):
+        lsblk_json = (
+            '{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","children":[{"path":"/dev/nvme0n1p1",'
+            '"type":"part","fstype":"vfat"},{"path":"/dev/nvme0n1p4","type":"part","fstype":"ntfs"}]}]}'
+        )
+        with patch.object(multiboot_maint.subprocess, "check_output", return_value=lsblk_json):
+            partitions = multiboot_maint._lsblk_nvme_partitions()
+
+        self.assertEqual([partition["path"] for partition in partitions], ["/dev/nvme0n1p1", "/dev/nvme0n1p4"])
+
+    def test_builds_windows_nvme_refind_stanza(self):
+        windows = [
+            {
+                "device": "/dev/nvme0n1p4",
+                "disk": "/dev/nvme0n1",
+                "efi": "/dev/nvme0n1p1",
+                "version": "11",
+            }
+        ]
+        with patch.object(multiboot_maint.subprocess, "check_output", return_value="1234-5678\n"):
+            stanza = multiboot_maint.build_windows_nvme_refind_stanzas(windows)
+
+        self.assertIn('menuentry "Windows 11 (/dev/nvme0n1)"', stanza[0])
+        self.assertIn("volume 1234-5678", stanza[1])
+        self.assertIn("loader /EFI/Microsoft/Boot/bootmgfw.efi", stanza[2])
+
+    def test_nvme_import_refuses_mounted_disk(self):
+        with (
+            patch.object(win11_vm, "_nvme_disk_for_partition", return_value="/dev/nvme0n1"),
+            patch.object(win11_vm, "_device_mountpoints", return_value=["/mnt/windows"]),
+            self.assertRaisesRegex(RuntimeError, "Refusing to attach mounted NVMe disk"),
+        ):
+            win11_vm.provision_windows_nvme_vm("win11-nvme0n1", Path("/dev/nvme0n1p4"), "11")
+
 
 if __name__ == "__main__":
     unittest.main()
