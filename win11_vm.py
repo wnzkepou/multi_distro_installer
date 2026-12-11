@@ -13,7 +13,8 @@ from multiboot_common import run_command as run
 
 LIBVIRT_IMAGES = Path("/var/lib/libvirt/images")
 VIRTIO_ISO = LIBVIRT_IMAGES / "virtio-win.iso"
-WINDOWS_NVME_MOUNT = Path("/mnt/multiboot_windows_nvme")
+WINDOWS_MOUNT = Path("/mnt/multiboot_windows")
+WINDOWS_NVME_MOUNT = WINDOWS_MOUNT
 WINDOWS_VERSIONS = {
     "10": {"driver_dir": "w10", "osinfo": "win10"},
     "11": {"driver_dir": "w11", "osinfo": "win11"},
@@ -197,11 +198,15 @@ def register_existing_vm(vm_name: str):
     print(f"[OK] Registered '{vm_name}' into current host libvirtd from {xml_backup}.")
 
 
-def _nvme_disk_for_partition(device: str) -> str:
+def _disk_for_partition(device: str) -> str:
     parent = subprocess.check_output(["lsblk", "-no", "PKNAME", device], text=True).strip()
     if not parent:
-        raise RuntimeError(f"Unable to resolve the NVMe disk containing {device}")
+        raise RuntimeError(f"Unable to resolve the disk containing {device}")
     return f"/dev/{parent}"
+
+
+def _nvme_disk_for_partition(device: str) -> str:
+    return _disk_for_partition(device)
 
 
 def _device_mountpoints(device: str) -> list[str]:
@@ -221,22 +226,78 @@ def _device_mountpoints(device: str) -> list[str]:
     return mountpoints
 
 
-def provision_windows_nvme_vm(
+def resolve_windows_block_device(device: str) -> dict[str, str]:
+    output = subprocess.check_output(
+        ["lsblk", "-J", "-b", "-o", "PATH,TYPE,FSTYPE,PKNAME,SIZE,MOUNTPOINTS", device],
+        text=True,
+    )
+    rows = json.loads(output).get("blockdevices", [])
+    if len(rows) != 1:
+        raise RuntimeError(f"Unable to inspect Windows block device {device}")
+
+    root = rows[0]
+    root_type = str(root.get("type", ""))
+    if root_type == "part":
+        disk = _disk_for_partition(device)
+        windows_partition = device
+    elif root_type == "disk":
+        disk = device
+        ntfs_partitions = [
+            child
+            for child in root.get("children", [])
+            if str(child.get("type")) == "part" and str(child.get("fstype", "")).lower() in {"ntfs", "ntfs3"}
+        ]
+        if not ntfs_partitions:
+            raise RuntimeError(f"No NTFS Windows partition found on {disk}")
+        windows_partition = str(max(ntfs_partitions, key=lambda child: int(child.get("size") or 0)).get("path", ""))
+    else:
+        raise RuntimeError(f"Unsupported block device type '{root_type}' for {device}")
+
+    if str(root.get("fstype", "")).lower() not in {"ntfs", "ntfs3"} and root_type == "part":
+        raise RuntimeError(f"{device} is not an NTFS Windows partition")
+
+    disk_output = subprocess.check_output(
+        ["lsblk", "-J", "-o", "PATH,TYPE,FSTYPE,PKNAME,MOUNTPOINTS", disk],
+        text=True,
+    )
+    disk_root = json.loads(disk_output).get("blockdevices", [])
+    if len(disk_root) != 1:
+        raise RuntimeError(f"Unable to inspect parent disk {disk}")
+    efi_partitions = [
+        child
+        for child in disk_root[0].get("children", [])
+        if str(child.get("type")) == "part" and str(child.get("fstype", "")).lower() in {"vfat", "fat32"}
+    ]
+    if not efi_partitions:
+        raise RuntimeError(f"No EFI System Partition found on {disk}")
+    efi_partition = str(efi_partitions[0].get("path", ""))
+    if not efi_partition:
+        raise RuntimeError(f"Unable to resolve EFI System Partition on {disk}")
+
+    return {
+        "device": windows_partition,
+        "disk": disk,
+        "efi": efi_partition,
+    }
+
+
+def provision_windows_device_vm(
     vm_name: str,
-    windows_partition: Path,
+    windows_device: Path,
     windows_version: str,
 ) -> bool:
     if windows_version not in WINDOWS_VERSIONS:
         raise ValueError(f"Unsupported Windows version '{windows_version}'")
 
-    device = windows_partition.as_posix()
-    if not device.startswith("/dev/nvme"):
-        raise ValueError(f"Windows NVMe partition required, got '{device}'")
+    device = windows_device.as_posix()
+    if not device.startswith("/dev/"):
+        raise ValueError(f"Windows block device required, got '{device}'")
 
-    disk = _nvme_disk_for_partition(device)
+    resolved = resolve_windows_block_device(device)
+    disk = resolved["disk"]
     mounted = _device_mountpoints(disk)
     if mounted:
-        raise RuntimeError(f"Refusing to attach mounted NVMe disk {disk}: {', '.join(mounted)}")
+        raise RuntimeError(f"Refusing to attach mounted block device {disk}: {', '.join(mounted)}")
 
     if not shutil.which("virt-install"):
         sys.exit("Error: 'virt-install' not found. Install virt-install / virtinst on this host.")
@@ -248,7 +309,7 @@ def provision_windows_nvme_vm(
         check=False,
     )
     if existing.returncode == 0:
-        print(f"[OK] Windows NVMe KVM guest '{vm_name}' is already registered.")
+        print(f"[OK] Windows KVM guest '{vm_name}' is already registered.")
         return False
 
     ensure_libvirt_ready()
@@ -297,7 +358,7 @@ def provision_windows_nvme_vm(
         "--input",
         "type=keyboard,bus=usb",
         "--metadata",
-        f"title=Windows {windows_version} (NVMe)",
+        f"title=Windows {windows_version} ({'NVMe' if disk.startswith('/dev/nvme') else 'block device'})",
         "--osinfo",
         WINDOWS_VERSIONS[windows_version]["osinfo"],
         "--import",
@@ -313,11 +374,21 @@ def provision_windows_nvme_vm(
         shared_vars.unlink(missing_ok=True)
         raise
 
-    print(f"\n=== Windows {windows_version} NVMe VM Created ===")
-    print(f"  NVMe Disk : {disk} (raw passthrough)")
+    print(f"\n=== Windows {windows_version} VM Created ===")
+    print(f"  Block Device : {disk} (raw passthrough)")
     print(f"  UEFI NVRAM : {shared_vars}")
     print(f"\nConnect console via: virt-viewer {vm_name}  (or open virt-manager)")
     return True
+
+
+def provision_windows_nvme_vm(
+    vm_name: str,
+    windows_partition: Path,
+    windows_version: str,
+) -> bool:
+    if not windows_partition.as_posix().startswith("/dev/nvme"):
+        raise ValueError(f"Windows NVMe partition required, got '{windows_partition.as_posix()}'")
+    return provision_windows_device_vm(vm_name, windows_partition, windows_version)
 
 
 def provision_windows_vm(
@@ -458,7 +529,12 @@ def main():
     parser.add_argument(
         "--nvme-partition",
         type=Path,
-        help="Import an existing Windows installation from an NVMe partition",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--windows-device",
+        type=Path,
+        help="Import an existing Windows installation from a block device or partition",
     )
     parser.add_argument("--disk-gb", type=int, default=80, help="Virtual NVMe disk size in GiB (default: 80)")
     parser.add_argument("--ram-mb", type=int, default=8192, help="Guest RAM in MiB (default: 8192)")
@@ -474,8 +550,9 @@ def main():
 
     if args.register_only:
         register_existing_vm(args.name)
-    elif args.nvme_partition:
-        provision_windows_nvme_vm(args.name, args.nvme_partition, args.windows_version)
+    elif args.windows_device or args.nvme_partition:
+        windows_device = args.windows_device or args.nvme_partition
+        provision_windows_device_vm(args.name, windows_device, args.windows_version)
     else:
         if not args.iso:
             iso_input = input(f"Enter full path to Windows {args.windows_version} ({arch['family']}) ISO: ").strip()
