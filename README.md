@@ -165,6 +165,14 @@ python -m gui.app
 
 The GUI uses `pkexec` for privileged Linux actions and an OS-aware navigation set: fresh install/maintenance/KVM on Linux, and WSL/WSA on Windows.
 
+Launch the GUI from the installer CLI with:
+
+```bash
+sudo ./multi_distro_installer.py --gui
+```
+
+If PyQt6 is missing, the command asks for confirmation before installing the project's `gui` extra, then starts the interface without running the disk-install preflight.
+
 ### Zsh, Zinit & Starship
 
 Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the initial user's login shell to Zsh. Git's global `init.defaultBranch` is set to `main` for both root and the initial user. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.

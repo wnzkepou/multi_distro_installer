@@ -34,6 +34,7 @@ from multiboot_common import (
 from multiboot_common import run_command as run
 
 CACHE_DIR = Path("/tmp/multiboot_installer_cache")
+PROJECT_ROOT = Path(__file__).resolve().parent
 LEGACY_CACHE_DIR = Path("/var/cache/multiboot_installer")
 REFIND_CACHE_DIR = Path("/var/tmp/multiboot_installer_cache")
 MOK_DIR = CACHE_DIR / "mok"
@@ -3157,13 +3158,32 @@ def install_selected_android(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Install Fedora, Debian, Alpine, and Android")
     parser.add_argument("--config-json", type=Path, help="Non-interactive installation configuration")
+    parser.add_argument("--gui", action="store_true", help="Install GUI dependencies when needed and launch the GUI")
     return parser.parse_args(argv)
+
+
+def launch_gui() -> int:
+    try:
+        import PyQt6  # noqa: F401
+    except ImportError:
+        print("Missing required GUI dependency: PyQt6")
+        answer = input("Install the GUI dependencies automatically now? [Y/n]: ").strip().lower()
+        if answer not in ("", "y", "yes"):
+            sys.exit("Aborted due to missing GUI dependencies.")
+        run([sys.executable, "-m", "pip", "install", f"{PROJECT_ROOT}[gui]"])
+
+    from gui.app import main as gui_main
+
+    return gui_main()
 
 
 def main(argv: list[str] | None = None):
     if os.geteuid() != 0:
         sys.exit("Run this installer as root.")
     args = parse_args(argv)
+    if args.gui:
+        raise SystemExit(launch_gui())
+
     print("[STEP 1/5] Running preflight checks")
     prepare_installer_cache()
     preflight_check()

@@ -3,7 +3,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import ModuleType
+from unittest.mock import Mock, patch
 
 import multi_distro_installer
 import wsl_multi_distro_installer
@@ -76,6 +77,50 @@ class GuiBackendTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     multi_distro_installer.main(["--config-json", str(config_path)])
             self.assertFalse(config_path.exists())
+
+    def test_gui_launch_installs_missing_dependency_after_confirmation(self):
+        gui_app = ModuleType("gui.app")
+        gui_main = Mock(return_value=0)
+        gui_app.main = gui_main
+        with (
+            patch.dict("sys.modules", {"PyQt6": None, "gui.app": gui_app}),
+            patch("builtins.input", return_value="y"),
+            patch.object(multi_distro_installer, "run") as run,
+        ):
+            result = multi_distro_installer.launch_gui()
+
+        self.assertEqual(result, 0)
+        run.assert_called_once_with(
+            [
+                multi_distro_installer.sys.executable,
+                "-m",
+                "pip",
+                "install",
+                f"{multi_distro_installer.PROJECT_ROOT}[gui]",
+            ]
+        )
+        gui_main.assert_called_once_with()
+
+    def test_gui_launch_aborts_when_dependency_install_is_declined(self):
+        with (
+            patch.dict("sys.modules", {"PyQt6": None}),
+            patch("builtins.input", return_value="n"),
+            self.assertRaisesRegex(SystemExit, "Aborted due to missing GUI dependencies"),
+        ):
+            multi_distro_installer.launch_gui()
+
+    def test_gui_argument_launches_without_installer_preflight(self):
+        with (
+            patch.object(multi_distro_installer.os, "geteuid", return_value=0, create=True),
+            patch.object(multi_distro_installer, "launch_gui", return_value=0) as launch_gui,
+            patch.object(multi_distro_installer, "preflight_check") as preflight_check,
+            self.assertRaises(SystemExit) as exit_result,
+        ):
+            multi_distro_installer.main(["--gui"])
+
+        self.assertEqual(exit_result.exception.code, 0)
+        launch_gui.assert_called_once_with()
+        preflight_check.assert_not_called()
 
     def test_wsl_config_loads_non_interactive_values(self):
         with tempfile.TemporaryDirectory() as temp_dir:
