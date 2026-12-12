@@ -10,6 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from apk_abi_helper import register_apk_subcommand
 from wsa_host_orchestrator import run_wsa_maint_action
 from wsl_multi_distro_installer import (
     ANDROID_OS_ID,
@@ -87,6 +88,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     remove_parser.add_argument("--distro", choices=(ANDROID_OS_ID,))
     remove_parser.set_defaults(handler="remove")
 
+    register_apk_subcommand(subparsers)
+
     for subparser in subparsers.choices.values():
         subparser.add_argument("--wsa-next-exe", type=Path, default=DEFAULT_WSA_NEXT_EXE)
     return parser.parse_args(argv)
@@ -94,6 +97,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.handler == "apk":
+        return int(args.func(args))
     if platform.system().lower() != "windows":
         raise RuntimeError("wsl_maint.py must run on Windows.")
 

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from android_image import ALIGNMENT, align_up, image_expanded_size, is_sparse_image
 from multiboot_common import (
     ANDROID_DATA_LABEL,
     ANDROID_GPT_SPECS,
@@ -99,22 +100,7 @@ def _partition_device_by_label(disk: Path, label: str) -> Path:
 
 
 def super_image_expanded_size(super_img: Path) -> int:
-    with super_img.open("rb") as image_file:
-        header = image_file.read(28)
-    if len(header) < 4:
-        raise ValueError(f"Truncated Android super image: {super_img}")
-    if header[:4] != b"\x3a\xff\x26\xed":
-        image_size = super_img.stat().st_size
-        if image_size == 0:
-            raise ValueError(f"Android super image is empty: {super_img}")
-        return image_size
-    if len(header) < 28:
-        raise ValueError(f"Truncated Android sparse image: {super_img}")
-    block_size = struct.unpack_from("<I", header, 12)[0]
-    total_blocks = struct.unpack_from("<I", header, 16)[0]
-    if block_size == 0 or total_blocks == 0:
-        raise ValueError(f"Invalid Android sparse image dimensions: {super_img}")
-    return block_size * total_blocks
+    return image_expanded_size(super_img)
 
 
 def shrink_btrfs_pool_for_android(
@@ -221,8 +207,6 @@ def format_and_flash_android_partitions(super_img: Path, disk: Path) -> None:
         if not dev.exists():
             raise FileNotFoundError(f"Expected Android partition symlink missing: {dev}")
 
-    with super_img.open("rb") as image_file:
-        magic = image_file.read(4)
     expanded_size = super_image_expanded_size(super_img)
     device_size = int(run_cmd(["blockdev", "--getsize64", str(super_dev)]).stdout.strip())
     if expanded_size > device_size:
@@ -237,7 +221,7 @@ def format_and_flash_android_partitions(super_img: Path, disk: Path) -> None:
     run_cmd(["mkfs.ext4", "-F", "-L", "metadata", str(meta_dev)])
 
     # 3. Flash sparse or raw super.img
-    if magic == b"\x3a\xff\x26\xed":  # Android sparse image magic
+    if is_sparse_image(super_img):
         run_cmd(["simg2img", str(super_img), str(super_dev)])
     else:
         run_cmd(["dd", f"if={super_img}", f"of={super_dev}", "bs=4M", "conv=fsync"])
@@ -539,10 +523,10 @@ def extract_and_build_super_from_payload(
     # 3. Assemble raw super.img (add 64 MiB metadata/alignment headroom, rounded to 4 MiB)
     super_img = staging_dir / "super.img"
     super_img.unlink(missing_ok=True)
-    alignment = 1024 * 1024
-    group_size = sum((size + alignment - 1) // alignment * alignment for _, _, size in found_parts)
+    alignment = ALIGNMENT
+    group_size = sum(align_up(size, alignment) for _, _, size in found_parts)
     total_logical_bytes = sum(size for _, _, size in found_parts)
-    raw_super_size = ((total_logical_bytes + (64 * 1024 * 1024)) + 0x3FFFFF) & ~0x3FFFFF
+    raw_super_size = align_up(total_logical_bytes + (64 * 1024 * 1024), 4 * 1024 * 1024)
 
     lpmake_cmd: list[str] = [
         "lpmake",

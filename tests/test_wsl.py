@@ -14,9 +14,11 @@ from wsl_multi_distro_installer import (
     WslLayout,
     WslStorageManager,
     build_requests,
+    build_wsa_packager_command,
     parse_rootfs_map,
     provision_android_wsa,
     select_distro_ids,
+    validate_wsl_android_abi_args,
 )
 
 
@@ -179,6 +181,79 @@ class WslTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         run_wsa.assert_called_once_with(exe, "export", output)
+
+    def test_validate_android_abi_args_requires_android_target(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(ValueError, "require --distro android_aosp"):
+                validate_wsl_android_abi_args(["fedora_kde"], Path(temp_dir), False)
+
+    def test_validate_android_abi_args_requires_existing_bridge_dir(self):
+        with self.assertRaisesRegex(FileNotFoundError, "Native bridge directory not found"):
+            validate_wsl_android_abi_args(["android_aosp"], Path("/nonexistent/bridge"), False)
+
+    def test_build_wsa_packager_command_is_conditional(self):
+        base = build_wsa_packager_command(
+            "/mnt/c/pkg.py",
+            source_dir="/mnt/c/src",
+            output_dir="/mnt/c/out",
+            cache_dir="/mnt/c/cache",
+            arch="x86_64",
+        )
+        self.assertNotIn("--native-bridge", base)
+        self.assertNotIn("--strict-abi", base)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bridge = Path(temp_dir) / "bridge"
+            bridge.mkdir()
+            extended = build_wsa_packager_command(
+                "/mnt/c/pkg.py",
+                source_dir="/mnt/c/src",
+                output_dir="/mnt/c/out",
+                cache_dir="/mnt/c/cache",
+                arch="x86_64",
+                native_bridge=bridge,
+                strict_abi=True,
+            )
+
+        self.assertIn("--native-bridge", extended)
+        self.assertIn(str(bridge.resolve()), extended)
+        self.assertIn("--strict-abi", extended)
+
+    def test_android_provisioning_forwards_abi_flags(self):
+        runner = Mock()
+        runner.wsl.return_value.stdout = "/mnt/c/work"
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(
+                wsl_installer,
+                "to_wsl_path",
+                side_effect=["/mnt/c/pkg", "/mnt/c/src", "/mnt/c/out", "/mnt/c/cache"],
+            ),
+            patch.object(wsl_installer, "install_wsa_from_release"),
+        ):
+            root = Path(temp_dir)
+            source = root / "android"
+            source.mkdir()
+            exe = root / "WSA-Next.exe"
+            exe.write_bytes(b"MZ")
+            bridge = root / "bridge"
+            bridge.mkdir()
+            layout = WslLayout.create(root / "wsl")
+
+            provision_android_wsa(
+                layout,
+                runner,
+                "Debian",
+                source,
+                exe,
+                "x86_64",
+                native_bridge=bridge,
+                strict_abi=True,
+            )
+
+        package_command = runner.wsl.call_args.args[0]
+        self.assertIn("--native-bridge", package_command)
+        self.assertIn("--strict-abi", package_command)
 
 
 if __name__ == "__main__":

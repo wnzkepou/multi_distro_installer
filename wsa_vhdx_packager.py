@@ -4,18 +4,46 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import logging
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+from android_abi import (
+    AbiReport,
+    PatchRequest,
+    format_abi_manifest_section,
+    patcher_for_image,
+    preflight_android_abi,
+)
+from android_image import SPARSE_MAGIC, decoder_for, ensure_tools, is_sparse_image, sha256_file
+
 REQUIRED_PARTITIONS: Final[tuple[str, ...]] = ("system", "system_ext", "product")
 OPTIONAL_COMPONENTS: Final[tuple[str, ...]] = ("kernel", "initrd")
-SPARSE_IMAGE_MAGIC: Final[bytes] = b"\x3a\xff\x26\xed"
+SPARSE_IMAGE_MAGIC: Final[bytes] = SPARSE_MAGIC
+
+__all__ = [
+    "ArtifactBuilder",
+    "ComponentArtifact",
+    "REQUIRED_PARTITIONS",
+    "OPTIONAL_COMPONENTS",
+    "SPARSE_IMAGE_MAGIC",
+    "clean_vendor_image",
+    "compress_zstd_long",
+    "convert_to_dynamic_vhdx",
+    "decode_image",
+    "ensure_tools",
+    "extract_super_image",
+    "is_sparse_image",
+    "package_wsa_release",
+    "sha256_file",
+]
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -28,34 +56,79 @@ class ComponentArtifact:
     packed_size: int
     packed_sha256: str
 
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def ensure_tools(tools: list[str]) -> None:
-    missing = [tool for tool in tools if shutil.which(tool) is None]
-    if missing:
-        raise RuntimeError(f"Missing required WSL2 packaging tools: {', '.join(missing)}")
+    def to_manifest(self) -> dict[str, object]:
+        return {
+            "file": self.unpacked_filename,
+            "size": self.unpacked_size,
+            "sha256": self.unpacked_sha256,
+            "archive": self.packed_filename,
+            "archive_size": self.packed_size,
+            "archive_sha256": self.packed_sha256,
+        }
 
 
-def is_sparse_image(image: Path) -> bool:
-    with image.open("rb") as handle:
-        return handle.read(4) == SPARSE_IMAGE_MAGIC
+@dataclass
+class ArtifactBuilder:
+    """Builder that turns partition images into hashed, compressed release artifacts."""
+
+    output_dir: Path
+    cache_dir: Path
+    zstd_level: int = 19
+    artifacts: list[ComponentArtifact] = field(default_factory=list)
+
+    def add_vhdx_component(self, name: str, raw_image: Path) -> ComponentArtifact:
+        vhdx_path = self.output_dir / ".work" / f"{name}.vhdx"
+        vhdx_path.parent.mkdir(parents=True, exist_ok=True)
+        convert_to_dynamic_vhdx(raw_image, vhdx_path, self.cache_dir)
+
+        unpacked_hash = sha256_file(vhdx_path)
+        packed_path = self.output_dir / f"{name}-{unpacked_hash[:12]}.vhdx.zst"
+        if not packed_path.is_file():
+            compress_zstd_long(vhdx_path, packed_path, self.zstd_level)
+
+        artifact = ComponentArtifact(
+            name=name,
+            unpacked_filename=f"{name}.vhdx",
+            packed_filename=packed_path.name,
+            unpacked_size=vhdx_path.stat().st_size,
+            unpacked_sha256=unpacked_hash,
+            packed_size=packed_path.stat().st_size,
+            packed_sha256=sha256_file(packed_path),
+        )
+        self.artifacts.append(artifact)
+        return artifact
+
+    def add_compressed_component(self, name: str, source: Path) -> ComponentArtifact:
+        unpacked_hash = sha256_file(source)
+        packed_path = self.output_dir / f"{name}-{unpacked_hash[:12]}.zst"
+        if not packed_path.is_file():
+            compress_zstd_long(source, packed_path, self.zstd_level)
+
+        artifact = ComponentArtifact(
+            name=name,
+            unpacked_filename=name,
+            packed_filename=packed_path.name,
+            unpacked_size=source.stat().st_size,
+            unpacked_sha256=unpacked_hash,
+            packed_size=packed_path.stat().st_size,
+            packed_sha256=sha256_file(packed_path),
+        )
+        self.artifacts.append(artifact)
+        return artifact
+
+    def components_manifest(self) -> dict[str, dict[str, object]]:
+        return {artifact.name: artifact.to_manifest() for artifact in self.artifacts}
+
+
+def decode_image(image: Path, work_dir: Path) -> Path:
+    """Decode a sparse image to raw, or pass a raw image through (Strategy)."""
+    return decoder_for(image).decode(image, work_dir)
 
 
 def extract_super_image(super_img: Path, work_dir: Path) -> dict[str, Path]:
     ensure_tools(["lpunpack"])
     work_dir.mkdir(parents=True, exist_ok=True)
-    raw_super = super_img
-    if is_sparse_image(super_img):
-        ensure_tools(["simg2img"])
-        raw_super = work_dir / "super.raw.img"
-        subprocess.run(["simg2img", str(super_img), str(raw_super)], check=True)
+    raw_super = decode_image(super_img, work_dir)
 
     unpack_dir = work_dir / "super_unpacked"
     unpack_dir.mkdir(parents=True, exist_ok=True)
@@ -124,6 +197,37 @@ def compress_zstd_long(source: Path, destination: Path, level: int = 19) -> None
     )
 
 
+def _prepare_partition_images(source_dir: Path, work_dir: Path) -> dict[str, Path]:
+    partition_images: dict[str, Path] = {}
+    super_img = source_dir / "super.img"
+    if super_img.is_file():
+        partition_images.update(extract_super_image(super_img, work_dir))
+    else:
+        for part_name in REQUIRED_PARTITIONS:
+            candidate = source_dir / f"{part_name}.img"
+            if not candidate.is_file():
+                raise FileNotFoundError(f"Missing {candidate} and no super.img provided")
+            partition_images[part_name] = decode_image(candidate, work_dir)
+
+    vendor_img = source_dir / "vendor.img"
+    if vendor_img.is_file():
+        partition_images["vendor"] = clean_vendor_image(decode_image(vendor_img, work_dir), work_dir)
+    return partition_images
+
+
+def _inject_native_bridge(system_image: Path, native_bridge: Path, arch: str, work_dir: Path) -> AbiReport:
+    patcher = patcher_for_image(system_image)
+    logger.info("Injecting native bridge into %s with the %s patcher", system_image.name, patcher.file_system())
+    return patcher.patch(
+        PatchRequest(
+            image=system_image,
+            work_dir=work_dir / "bridge_patch",
+            bridge_dir=native_bridge,
+            target_arch=arch,
+        )
+    )
+
+
 def package_wsa_release(
     source_dir: Path,
     output_dir: Path,
@@ -131,102 +235,40 @@ def package_wsa_release(
     arch: str = "x86_64",
     version: str | None = None,
     zstd_level: int = 19,
+    *,
+    native_bridge: Path | None = None,
+    strict_abi: bool = False,
 ) -> Path:
     if arch not in {"x86_64", "arm64"}:
         raise ValueError(f"Unsupported WSA architecture: {arch}")
     output_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = output_dir / ".work"
+
+    abi_report = preflight_android_abi(source_dir, arch, native_bridge, strict_abi=strict_abi)
+    for warning in abi_report.warnings:
+        logger.warning("ABI preflight: %s", warning)
 
     release_version = version or datetime.now(UTC).strftime("15.0.%Y%m%d.%H%M")
-    partition_images: dict[str, Path] = {}
-    super_img = source_dir / "super.img"
-    if super_img.is_file():
-        partition_images.update(extract_super_image(super_img, output_dir / ".work"))
-    else:
-        for part_name in REQUIRED_PARTITIONS:
-            candidate = source_dir / f"{part_name}.img"
-            if not candidate.is_file():
-                raise FileNotFoundError(f"Missing {candidate} and no super.img provided")
-            if is_sparse_image(candidate):
-                ensure_tools(["simg2img"])
-                raw_part = output_dir / ".work" / f"{part_name}.raw.img"
-                raw_part.parent.mkdir(parents=True, exist_ok=True)
-                subprocess.run(["simg2img", str(candidate), str(raw_part)], check=True)
-                partition_images[part_name] = raw_part
-            else:
-                partition_images[part_name] = candidate
+    partition_images = _prepare_partition_images(source_dir, work_dir)
 
-    vendor_img = source_dir / "vendor.img"
-    if vendor_img.is_file():
-        raw_vendor = vendor_img
-        if is_sparse_image(vendor_img):
-            ensure_tools(["simg2img"])
-            raw_vendor = output_dir / ".work" / "vendor.raw.img"
-            raw_vendor.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["simg2img", str(vendor_img), str(raw_vendor)], check=True)
-        partition_images["vendor"] = clean_vendor_image(raw_vendor, output_dir / ".work")
+    if native_bridge is not None and "system" in partition_images:
+        abi_report = _inject_native_bridge(partition_images["system"], native_bridge, arch, work_dir)
 
-    artifacts: list[ComponentArtifact] = []
+    builder = ArtifactBuilder(output_dir=output_dir, cache_dir=cache_dir, zstd_level=zstd_level)
     for name, raw_image in partition_images.items():
-        unpacked_name = f"{name}.vhdx"
-        vhdx_path = output_dir / ".work" / unpacked_name
-        vhdx_path.parent.mkdir(parents=True, exist_ok=True)
-        convert_to_dynamic_vhdx(raw_image, vhdx_path, cache_dir)
-
-        unpacked_hash = sha256_file(vhdx_path)
-        packed_name = f"{name}-{unpacked_hash[:12]}.vhdx.zst"
-        packed_path = output_dir / packed_name
-        if not packed_path.is_file():
-            compress_zstd_long(vhdx_path, packed_path, zstd_level)
-
-        artifacts.append(
-            ComponentArtifact(
-                name=name,
-                unpacked_filename=unpacked_name,
-                packed_filename=packed_name,
-                unpacked_size=vhdx_path.stat().st_size,
-                unpacked_sha256=unpacked_hash,
-                packed_size=packed_path.stat().st_size,
-                packed_sha256=sha256_file(packed_path),
-            )
-        )
-
+        builder.add_vhdx_component(name, raw_image)
     for component_name in OPTIONAL_COMPONENTS:
         source = source_dir / component_name
-        if not source.is_file():
-            continue
-        unpacked_hash = sha256_file(source)
-        packed_name = f"{component_name}-{unpacked_hash[:12]}.zst"
-        packed_path = output_dir / packed_name
-        if not packed_path.is_file():
-            compress_zstd_long(source, packed_path, zstd_level)
-        artifacts.append(
-            ComponentArtifact(
-                name=component_name,
-                unpacked_filename=component_name,
-                packed_filename=packed_name,
-                unpacked_size=source.stat().st_size,
-                unpacked_sha256=unpacked_hash,
-                packed_size=packed_path.stat().st_size,
-                packed_sha256=sha256_file(packed_path),
-            )
-        )
+        if source.is_file():
+            builder.add_compressed_component(component_name, source)
 
     manifest = {
         "version": release_version,
         "arch": arch,
         "generated_at": datetime.now(UTC).isoformat(),
-        "components": {
-            artifact.name: {
-                "file": artifact.unpacked_filename,
-                "size": artifact.unpacked_size,
-                "sha256": artifact.unpacked_sha256,
-                "archive": artifact.packed_filename,
-                "archive_size": artifact.packed_size,
-                "archive_sha256": artifact.packed_sha256,
-            }
-            for artifact in artifacts
-        },
+        "components": builder.components_manifest(),
+        "abi": format_abi_manifest_section(abi_report),
     }
     manifest_path = output_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -241,6 +283,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--arch", choices=("x86_64", "arm64"), default="x86_64")
     parser.add_argument("--version")
     parser.add_argument("--zstd-level", type=int, default=19)
+    parser.add_argument(
+        "--native-bridge",
+        type=Path,
+        default=None,
+        help="Directory containing a libndk_translation/libhoudini overlay for x86_64 builds",
+    )
+    parser.add_argument(
+        "--strict-abi",
+        action="store_true",
+        help="Abort when declared ABIs lack cross-architecture translation",
+    )
     return parser.parse_args(argv)
 
 
@@ -253,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
         arch=args.arch,
         version=args.version,
         zstd_level=args.zstd_level,
+        native_bridge=args.native_bridge,
+        strict_abi=args.strict_abi,
     )
     print(f"Generated WSA release manifest: {manifest}")
     return 0

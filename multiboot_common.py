@@ -1,4 +1,3 @@
-import hashlib
 import os
 import platform
 import re
@@ -11,6 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, NotRequired, TypedDict
+
+from android_image import sha256_file
 
 VIRTIO_WIN_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 FLATPAK_PACKAGE = "flatpak"
@@ -314,11 +315,7 @@ def _normalize_arch(arch: str) -> str:
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path)
 
 
 def ensure_payload_dumper_go(

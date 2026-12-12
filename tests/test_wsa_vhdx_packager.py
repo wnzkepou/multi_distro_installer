@@ -106,6 +106,76 @@ class WsaVhdxPackagerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Missing required WSL2 packaging tools"):
                 packager.ensure_tools(["qemu-img", "zstd"])
 
+    def test_manifest_records_abi_support(self):
+        def fake_run(command: list[str], **_kwargs):
+            if command[0] == "qemu-img":
+                Path(command[-1]).write_bytes(b"DYNAMIC_VHDX")
+            elif command[0] == "zstd":
+                Path(command[command.index("-o") + 1]).write_bytes(b"ZSTD_STREAM")
+            return subprocess.CompletedProcess(command, 0)
+
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(packager.shutil, "which", return_value="/usr/bin/tool"),
+            patch.object(packager.subprocess, "run", side_effect=fake_run),
+        ):
+            root = Path(temp_dir)
+            source = root / "source"
+            source.mkdir()
+            for name in packager.REQUIRED_PARTITIONS:
+                (source / f"{name}.img").write_bytes(f"EXT4_{name}".encode())
+            tree = source / "system"
+            tree.mkdir(exist_ok=True)
+            (tree / "build.prop").write_text(
+                "ro.product.cpu.abilist=x86_64,x86,arm64-v8a\nro.dalvik.vm.native.bridge=libndk_translation.so\n",
+                encoding="utf-8",
+            )
+            (tree / "lib64").mkdir()
+            (tree / "lib64" / "libndk_translation.so").write_bytes(b"\x7fELF")
+
+            manifest = json.loads(packager.package_wsa_release(source, root / "release", root / "cache").read_text())
+
+        self.assertTrue(manifest["abi"]["supports_cross_arch"])
+        self.assertEqual(manifest["abi"]["abilist"], ["x86_64", "x86", "arm64-v8a"])
+        self.assertEqual(manifest["abi"]["native_bridge"], "libndk_translation.so")
+
+    def test_strict_abi_rejects_image_without_cross_arch_support(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "source"
+            source.mkdir()
+            tree = source / "system"
+            tree.mkdir()
+            (tree / "build.prop").write_text("ro.product.cpu.abilist=x86_64,x86\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "Strict ABI check failed"):
+                packager.package_wsa_release(source, root / "release", root / "cache", strict_abi=True)
+
+    def test_artifact_builder_deduplicates_manifest_entries(self):
+        def fake_run(command: list[str], **_kwargs):
+            if command[0] == "qemu-img":
+                Path(command[-1]).write_bytes(b"DYNAMIC_VHDX")
+            elif command[0] == "zstd":
+                Path(command[command.index("-o") + 1]).write_bytes(b"ZSTD_STREAM")
+            return subprocess.CompletedProcess(command, 0)
+
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch.object(packager.shutil, "which", return_value="/usr/bin/tool"),
+            patch.object(packager.subprocess, "run", side_effect=fake_run),
+        ):
+            root = Path(temp_dir)
+            raw = root / "system.img"
+            raw.write_bytes(b"EXT4")
+            (root / "cache").mkdir()
+            builder = packager.ArtifactBuilder(output_dir=root / "release", cache_dir=root / "cache")
+            first = builder.add_vhdx_component("system", raw)
+            second = builder.add_vhdx_component("system", raw)
+            manifest = builder.components_manifest()
+
+        self.assertEqual(first.packed_filename, second.packed_filename)
+        self.assertEqual(set(manifest), {"system"})
+
 
 if __name__ == "__main__":
     unittest.main()

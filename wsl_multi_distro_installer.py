@@ -409,6 +409,48 @@ def to_wsl_path(runner: WslCommandRunner, helper_distro: str, windows_path: Path
     return translated
 
 
+def validate_wsl_android_abi_args(
+    selected_distros: Sequence[str],
+    native_bridge: Path | None,
+    strict_abi: bool,
+) -> None:
+    """Reject Android-specific ABI flags when android_aosp was not selected."""
+    if (native_bridge is not None or strict_abi) and ANDROID_OS_ID not in selected_distros:
+        raise ValueError("--native-bridge and --strict-abi require --distro android_aosp.")
+    if native_bridge is not None and not native_bridge.is_dir():
+        raise FileNotFoundError(f"Native bridge directory not found: {native_bridge}")
+
+
+def build_wsa_packager_command(
+    packager_script: str,
+    *,
+    source_dir: str,
+    output_dir: str,
+    cache_dir: str,
+    arch: str,
+    native_bridge: Path | None = None,
+    strict_abi: bool = False,
+) -> list[str]:
+    """Build the argv executed inside the helper distro; optional flags stay conditional."""
+    command = [
+        "python3",
+        packager_script,
+        "--source-dir",
+        source_dir,
+        "--output-dir",
+        output_dir,
+        "--cache-dir",
+        cache_dir,
+        "--arch",
+        arch,
+    ]
+    if native_bridge is not None:
+        command.extend(["--native-bridge", str(native_bridge.resolve())])
+    if strict_abi:
+        command.append("--strict-abi")
+    return command
+
+
 def provision_android_wsa(
     layout: WslLayout,
     runner: WslCommandRunner,
@@ -416,6 +458,9 @@ def provision_android_wsa(
     android_source: Path,
     wsa_next_exe: Path,
     arch: str,
+    *,
+    native_bridge: Path | None = None,
+    strict_abi: bool = False,
 ) -> None:
     if not android_source.is_dir():
         raise ValueError(f"Android source directory does not exist: {android_source}")
@@ -434,23 +479,16 @@ def provision_android_wsa(
     wsl_source = to_wsl_path(runner, helper_distro, android_source)
     wsl_output = to_wsl_path(runner, helper_distro, release_dir)
     wsl_cache = to_wsl_path(runner, helper_distro, cache_dir)
-    runner.wsl(
-        [
-            "-d",
-            helper_distro,
-            "--",
-            "python3",
-            packager_script,
-            "--source-dir",
-            wsl_source,
-            "--output-dir",
-            wsl_output,
-            "--cache-dir",
-            wsl_cache,
-            "--arch",
-            arch,
-        ]
+    packager_command = build_wsa_packager_command(
+        packager_script,
+        source_dir=wsl_source,
+        output_dir=wsl_output,
+        cache_dir=wsl_cache,
+        arch=arch,
+        native_bridge=native_bridge,
+        strict_abi=strict_abi,
     )
+    runner.wsl(["-d", helper_distro, "--", *packager_command])
     install_wsa_from_release(
         wsa_next_exe=wsa_next_exe,
         release_dir=release_dir,
@@ -474,6 +512,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--username")
     parser.add_argument("--helper-distro", help="Existing WSL distro used to package Android images")
     parser.add_argument("--android-source", type=Path, help="AOSP/WSA image directory for android_aosp")
+    parser.add_argument(
+        "--native-bridge",
+        type=Path,
+        default=None,
+        help="Directory containing a libndk_translation/libhoudini overlay for x86_64 Android builds",
+    )
+    parser.add_argument(
+        "--strict-abi",
+        action="store_true",
+        help="Fail Android packaging when cross-architecture ABI translation is missing",
+    )
     parser.add_argument(
         "--wsa-next-exe",
         type=Path,
@@ -521,6 +570,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             helper_distro = config.get("helper_distro")
             android_source = Path(config["android_source"]).expanduser() if config.get("android_source") else None
             wsa_next_exe = Path(config.get("wsa_next_exe", DEFAULT_WSA_NEXT_EXE)).expanduser()
+            native_bridge = Path(config["native_bridge"]).expanduser() if config.get("native_bridge") else None
+            strict_abi = config.get("strict_abi") is True
             force = config.get("force") is True
         else:
             distro_ids = select_distro_ids(args.distro)
@@ -530,10 +581,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             helper_distro = args.helper_distro
             android_source = args.android_source
             wsa_next_exe = args.wsa_next_exe
+            native_bridge = args.native_bridge
+            strict_abi = args.strict_abi
             force = args.force
     finally:
         if config_path is not None:
             config_path.unlink(missing_ok=True)
+
+    validate_wsl_android_abi_args(distro_ids, native_bridge, strict_abi)
 
     host_arch = get_installer_arch_spec()["family"]
     wsa_arch = "x86_64" if host_arch == "amd64" else "arm64"
@@ -559,6 +614,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             android_source,
             wsa_next_exe,
             wsa_arch,
+            native_bridge=native_bridge,
+            strict_abi=strict_abi,
         )
     print("WSL2 installation complete.")
     return 0

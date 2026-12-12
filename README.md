@@ -35,6 +35,8 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Cross-Distro Windows 10/11 KVM Provisioning (`win11_vm.py`): Provisions NVMe-tuned qcow2 disks (`nodatacow`, `discard='unmap'`, `io='native'`) with UEFI Secure Boot (`AAVMF` / `OVMF`), virtual TPM 2.0 (`swtpm`), `virtio-win.iso`, and unattended `autounattend.xml` driver injection inside `shared/@libvirt`—re-attachable across any booted distro in one command.
 - WSL2 Multi-Distro Storage (`wsl_multi_distro_installer.py`): Imports Fedora, Debian, and Alpine rootfs archives into separate ext4 VHDX instances, creates shared projects/containers/libvirt VHDX disks, and configures WSL startup, bind mounts, and a UID/GID 1000 user. It does not use bare-metal GPT, rEFInd, MOK, Btrfs, or kernel-signing components.
 - WSA-Next Android sibling (`wsa_vhdx_packager.py` / `wsa_host_orchestrator.py`): Packages WSA-compatible AOSP partitions into cached dynamic VHDX files and zstd streams, serves them over localhost with HTTP Range support, and delegates installation/lifecycle operations to a self-built WSA-Next.exe. Android is intentionally not imported as a Linux WSL distribution.
+- Android ABI & native-bridge tooling (`android_abi.py` / `android_image.py`): Inspects `build.prop` in unpacked trees, ZIPs, and tar archives without extracting images, warns when ARM APKs cannot run on x86_64 (or x86 APKs on arm64), and injects `libndk_translation`/`libhoudini` into ext4 or EROFS system images through swappable patcher strategies. Shared magic-byte detection, sparse decoding, hashing, and `lpmake` construction keep the bare-metal and WSA flows on one implementation. See [`android_wsl_refine.plan.md`](./android_wsl_refine.plan.md) for the design record.
+- APK ABI sanitizer (`apk_abi_helper.py`): Classifies APK native ABIs, strips unused `lib/x86*` entries for arm64 hosts, re-aligns/re-signs with an auto-generated PKCS12 debug keystore, and optionally installs the result with `adb`. Exposed as the `apk-sanitize` subcommand.
 - PyQt6 desktop GUI (`gui/`): Provides an OS-aware fresh installer, maintenance shortcuts, Windows 10/11 KVM controls, and WSL/WSA controls. It runs privileged backend scripts through `pkexec` on Linux, streams logs/progress, and writes temporary 0600 JSON specifications that the backend deletes after loading.
 
 ## Supported Target Operating Systems (arm64 & amd64)
@@ -154,7 +156,26 @@ python .\wsl_multi_distro_installer.py `
   --username dev
 ```
 
-### 3. Desktop GUI
+Add `--native-bridge <dir>` to inject a `libndk_translation`/`libhoudini` overlay into the `system` image while packaging, and `--strict-abi` to abort when the source declares ABIs without cross-architecture translation. The generated `manifest.json` records an `abi` section (ABI list, active bridge, and warnings). The same options exist on `wsa_vhdx_packager.py` directly.
+
+### 3. Android ABI & APK Tooling
+
+Inspect an Android root, fastboot ZIP, or tar archive without extracting multi-gigabyte images:
+
+```bash
+python -c "from android_abi import inspect_android_source; print(inspect_android_source(__import__('pathlib').Path('lineage.zip'), 'x86_64'))"
+```
+
+Sanitize an APK that only ships `lib/x86*` libraries so it installs on arm64 hosts:
+
+```powershell
+python .\wsl_maint.py apk-sanitize .\app.apk
+python .\wsl_maint.py apk-sanitize .\app.apk --strip-x86 --adb-install --adb-serial 127.0.0.1:58526
+```
+
+`--strip-x86` requires `zipalign` and `apksigner`; a PKCS12 debug keystore is generated with `keytool` on first use. EROFS image patching requires `erofs-utils` (`fsck.erofs`, `mkfs.erofs`) and is checked only when an EROFS image is actually patched.
+
+### 4. Desktop GUI
 
 Install the optional interface and launch it from the repository root:
 
@@ -269,6 +290,9 @@ The WSL2 and WSA modules are also covered by contract tests that verify rootfs m
 ├── .github/workflows/ci.yml    # Android dual-arch matrix (Ruff lint/format, Mypy, contract tests)
 ├── .gitignore                  # Protects MOK private keys, caches, ISOs, VM images, and bytecode
 ├── multiboot_common.py         # Shared architecture, command, and download configuration
+├── android_image.py            # Shared image magic detection, sparse decoding, hashing, and lpmake builder
+├── android_abi.py              # build.prop/archive ABI inspection and ext4/erofs native-bridge injection
+├── apk_abi_helper.py           # APK ABI inspection, lib/x86* stripping, re-signing, and adb install
 ├── android_provisioner.py      # Android image extraction, GPT provisioning, flashing, and boot signing
 ├── config/zsh/                 # Portable Zsh and Starship configuration
 ├── multi_distro_installer.py   # Preflight, GPT/Btrfs setup, chroot bootstrap, Snapper & Secure Boot
@@ -282,6 +306,9 @@ The WSL2 and WSA modules are also covered by contract tests that verify rootfs m
 ├── gui/                        # Optional PyQt6 desktop interface
 ├── polkit/                     # Polkit authentication policy template
 ├── tests/test_android_provisioner.py # Android contract and failure-path tests
+├── tests/test_android_image.py # Image magic, sparse sizing, and lpmake contracts
+├── tests/test_android_abi.py   # ABI inspection, archive peeking, and bridge patcher contracts
+├── tests/test_apk_abi_helper.py # APK ABI classification, stripping, and CLI contracts
 ├── tests/test_wsl.py           # WSL2 command and lifecycle contract tests
 ├── tests/test_wsa_vhdx_packager.py # WSA packaging contract tests
 ├── tests/test_wsa_host_orchestrator.py # WSA HTTP/CLI contract tests

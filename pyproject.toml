@@ -15,7 +15,7 @@ gui = ["PyQt6>=6.6"]
 
 [tool.setuptools]
 packages = ["gui", "gui.views"]
-py-modules = ["multiboot_common"]
+py-modules = ["multiboot_common", "android_image", "android_abi", "apk_abi_helper"]
 
 [tool.ruff]
 target-version = "py311"
@@ -43,7 +43,10 @@ line-ending = "lf"
 [tool.mypy]
 python_version = "3.11"
 files = [
+    "android_abi.py",
+    "android_image.py",
     "android_provisioner.py",
+    "apk_abi_helper.py",
     "multiboot_common.py",
     "multi_distro_installer.py",
     "multiboot_maint.py",
