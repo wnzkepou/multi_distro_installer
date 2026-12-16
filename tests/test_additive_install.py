@@ -1,0 +1,809 @@
+import io
+import json
+import os
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from contextlib import ExitStack, nullcontext, redirect_stdout
+from pathlib import Path
+from unittest.mock import call, patch
+
+import multi_distro_installer as installer
+import multiboot_maint
+
+
+class AdditiveInstallTests(unittest.TestCase):
+    def test_refind_partial_setup_requires_matching_mok_marker(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            refind_dir = Path(temp_dir) / "EFI" / "refind"
+            refind_dir.mkdir(parents=True)
+            installed_mok = refind_dir / "MOK.der"
+            current_mok = Path(temp_dir) / "current-MOK.der"
+            installed_mok.write_bytes(b"current MOK")
+            current_mok.write_bytes(b"current MOK")
+
+            self.assertTrue(installer.refind_has_matching_mok(refind_dir, current_mok))
+
+            current_mok.write_bytes(b"different MOK")
+            self.assertFalse(installer.refind_has_matching_mok(refind_dir, current_mok))
+
+            current_mok.unlink()
+            self.assertFalse(installer.refind_has_matching_mok(refind_dir, current_mok))
+
+    def test_available_alpine_packages_treats_no_match_as_unavailable(self):
+        output = io.StringIO()
+        with (
+            patch.object(
+                installer,
+                "chroot_run",
+                return_value=subprocess.CompletedProcess(["apk"], 1, "", ""),
+            ) as chroot_run,
+            redirect_stdout(output),
+        ):
+            available = installer.available_alpine_packages(Path("/target"), ("libamdhip64",))
+
+        self.assertEqual(available, [])
+        self.assertIn("Skipping unavailable Alpine AMD/ROCm packages: libamdhip64", output.getvalue())
+        chroot_run.assert_called_once_with(
+            Path("/target"),
+            ["/sbin/apk", "search", "-x", "libamdhip64"],
+            check=False,
+            capture_output=True,
+        )
+
+    def test_available_alpine_packages_preserves_apk_search_errors(self):
+        result = subprocess.CompletedProcess(["apk"], 1, "", "ERROR: repository unavailable")
+        with patch.object(installer, "chroot_run", return_value=result):
+            with self.assertRaises(subprocess.CalledProcessError):
+                installer.available_alpine_packages(Path("/target"), ("libamdhip64",))
+
+    def test_available_alpine_packages_returns_matching_packages(self):
+        with patch.object(
+            installer,
+            "chroot_run",
+            return_value=subprocess.CompletedProcess(["apk"], 0, "mesa-vulkan-ati-1.0\n", ""),
+        ):
+            available = installer.available_alpine_packages(Path("/target"), ("mesa-vulkan-ati",))
+
+        self.assertEqual(available, ["mesa-vulkan-ati"])
+
+    def test_cli_exposes_add_to_existing_mode(self):
+        self.assertTrue(installer.parse_args(["--add-to-existing"]).add_to_existing)
+
+    def _lsblk_result(
+        self, *, installer_labels: bool = False, flat: bool = False
+    ) -> subprocess.CompletedProcess:
+        efi_label = "EFI" if installer_labels else None
+        boot_label = "FEDORA_BOOT" if installer_labels else "boot"
+        btrfs_label = "MULTIBOOT_POOL" if installer_labels else "fedora"
+        payload = {
+            "blockdevices": [
+                {
+                    "path": "/dev/nvme0n1",
+                    "type": "disk",
+                    "pttype": "gpt",
+                    "size": 20_000_000_000,
+                    "children": [
+                        {
+                            "path": "/dev/nvme0n1p1",
+                            "type": "part",
+                            "parttype": installer.EFI_SYSTEM_PARTITION_GUID,
+                            "partn": 1,
+                            "fstype": "vfat",
+                            "label": efi_label,
+                            "size": 1_000_000_000,
+                        },
+                        {
+                            "path": "/dev/nvme0n1p2",
+                            "type": "part",
+                            "partn": 2,
+                            "fstype": "ext4",
+                            "label": boot_label,
+                            "size": 2_000_000_000,
+                        },
+                        {
+                            "path": "/dev/nvme0n1p3",
+                            "type": "part",
+                            "partn": 3,
+                            "fstype": "btrfs",
+                            "label": btrfs_label,
+                            "size": 16_000_000_000,
+                            "mountpoints": ["/"] if not installer_labels else [],
+                        },
+                    ],
+                }
+            ]
+        }
+        if flat:
+            device = payload["blockdevices"][0]
+            partitions = device.pop("children")
+            for partition in partitions:
+                partition["pkname"] = "/dev/nvme0n1"
+            payload["blockdevices"].extend(partitions)
+        return subprocess.CompletedProcess(["lsblk"], 0, json.dumps(payload), "")
+
+    def test_detects_standard_fedora_partitions_by_type_and_filesystem(self):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(installer.subprocess, "run", return_value=self._lsblk_result()),
+        ):
+            efi, boot, btrfs, info = installer.existing_fedora_partitions("/dev/nvme0n1")
+
+        self.assertEqual((efi, boot, btrfs), ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+        self.assertTrue(info["partitions_mounted"])
+
+    def test_detects_installer_pool_labels(self):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(
+                installer.subprocess,
+                "run",
+                return_value=self._lsblk_result(installer_labels=True),
+            ),
+        ):
+            efi, boot, btrfs, _ = installer.existing_fedora_partitions("/dev/nvme0n1")
+
+        self.assertEqual((efi, boot, btrfs), ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+
+    def test_detects_flat_lsblk_json_output(self):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(
+                installer.subprocess,
+                "run",
+                return_value=self._lsblk_result(flat=True),
+            ),
+        ):
+            efi, boot, btrfs, _ = installer.existing_fedora_partitions("/dev/nvme0n1")
+
+        self.assertEqual((efi, boot, btrfs), ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+
+    def test_add_mode_rejects_android_that_requires_new_gpt_partitions(self):
+        config = {
+            "device": "/dev/nvme0n1",
+            "targets": ["android_aosp"],
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "mok",
+            "install_mode": "add",
+        }
+        with self.assertRaisesRegex(ValueError, "Android cannot be added"):
+            installer.validate_install_config(config)
+
+    def test_add_mode_grows_only_into_confirmed_adjacent_free_space(self):
+        info = {
+            "btrfs_number": 3,
+            "partitions_mounted": False,
+        }
+        layout = subprocess.CompletedProcess(
+            ["parted"],
+            0,
+            "BYT;\n/dev/nvme0n1:20000000000B:scsi:512:512:gpt:disk;\n"
+            "1:1000000B:1000000000B:999000000B:fat32:EFI:boot, esp;\n"
+            "2:1001000000B:3001000000B:2000000000B:ext4:boot;\n"
+            "3:3001000000B:19000000000B:16000000000B:btrfs:fedora;\n"
+            ":19000000001B:19999000000B:999000000B:Free Space;\n",
+            "",
+        )
+        with (
+            patch.object(installer.subprocess, "run", return_value=layout),
+            patch.object(installer, "run") as run,
+        ):
+            self.assertTrue(installer.grow_btrfs_partition_if_safe("/dev/nvme0n1", "/dev/nvme0n1p3", info))
+
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [
+                ["parted", "-s", "/dev/nvme0n1", "resizepart", "3", "19999000000B"],
+                ["partprobe", "/dev/nvme0n1"],
+            ],
+        )
+
+    def test_partition_growth_ignores_free_space_before_btrfs(self):
+        layout = (
+            "BYT;\n/dev/nvme0n1:20000000000B:scsi:512:512:gpt:disk;\n"
+            "1:1000000B:1000000000B:999000000B:fat32:EFI:boot, esp;\n"
+            ":1000000001B:2000000000B:999000000B:Free Space;\n"
+            "3:2000000001B:19000000000B:16999000000B:btrfs:fedora;\n"
+        )
+        self.assertIsNone(installer.adjacent_free_partition_end(layout, 3))
+
+    def test_add_mode_does_not_resize_a_mounted_btrfs_partition(self):
+        info = {
+            "btrfs_number": 3,
+            "partitions_mounted": True,
+        }
+        with patch.object(installer, "run") as run:
+            self.assertFalse(installer.grow_btrfs_partition_if_safe("/dev/nvme0n1", "/dev/nvme0n1p3", info))
+
+        run.assert_not_called()
+
+    def test_add_mode_refuses_an_existing_folder_without_installer_subvolumes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir) / "btrfs_top"
+            (top / "debian_gnome").mkdir(parents=True)
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "verify_existing_fedora"),
+                patch.object(installer.os.path, "ismount", return_value=True),
+                patch.object(installer, "run") as run,
+                self.assertRaisesRegex(SystemExit, "no recognizable installer subvolumes"),
+            ):
+                installer.create_btrfs_subvolumes(
+                    "/dev/nvme0n1p3",
+                    [installer.DISTROS["3"]],
+                    additive=True,
+                )
+
+        self.assertFalse(any(call.args[0][:3] == ["btrfs", "subvolume", "create"] for call in run.call_args_list))
+
+    def test_add_mode_resumes_an_incomplete_installer_subvolume_tree(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir) / "btrfs_top"
+            root_subvolume = top / "debian_gnome" / "@"
+            root_subvolume.mkdir(parents=True)
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "verify_existing_fedora"),
+                patch.object(
+                    installer.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+                ),
+                patch.object(installer.os.path, "ismount", return_value=True),
+                patch.object(installer, "run") as run,
+            ):
+                installer.create_btrfs_subvolumes(
+                    "/dev/nvme0n1p3",
+                    [installer.DISTROS["3"]],
+                    additive=True,
+                )
+
+        created_subvolumes = [
+            call.args[0][3]
+            for call in run.call_args_list
+            if call.args[0][:3] == ["btrfs", "subvolume", "create"]
+        ]
+        self.assertNotIn(str(root_subvolume), created_subvolumes)
+        self.assertIn(str(root_subvolume.parent / "@home"), created_subvolumes)
+
+    def test_add_mode_refuses_to_overwrite_a_recognizable_installation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            root_subvolume = top / "debian_gnome" / "@"
+            (root_subvolume / "etc").mkdir(parents=True)
+            (root_subvolume / "etc" / "debian_version").touch()
+            (root_subvolume / "etc" / "passwd").write_text(
+                "root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::/home/user:/bin/bash\n"
+            )
+            with (
+                patch.object(
+                    installer.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+                ),
+                self.assertRaisesRegex(SystemExit, "already installed"),
+            ):
+                installer.validate_resumable_install_targets(top, [installer.DISTROS["3"]])
+
+    def test_add_mode_resumes_base_install_before_uid1000_user_creation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            root_subvolume = top / "fedora_gnome" / "@"
+            (root_subvolume / "etc").mkdir(parents=True)
+            (root_subvolume / "etc" / "fedora-release").touch()
+            (root_subvolume / "etc" / "passwd").write_text("root:x:0:0:root:/root:/bin/bash\n")
+            with patch.object(
+                installer.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+            ):
+                installer.validate_resumable_install_targets(top, [installer.DISTROS["2"]])
+
+    def test_add_mode_recognizes_interrupted_distrobox_setup_as_resumable(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            root_subvolume = top / "fedora_gnome" / "@"
+            metadata = root_subvolume / "etc" / "multiboot"
+            metadata.mkdir(parents=True)
+            (root_subvolume / "etc" / "fedora-release").touch()
+            (root_subvolume / "etc" / "passwd").write_text(
+                "root:x:0:0:root:/root:/bin/bash\nalesh:x:1000:1000::/home/alesh:/bin/bash\n"
+            )
+            (metadata / "os-id").write_text("fedora_gnome\n")
+            (metadata / "initial-user").write_text("alesh\n")
+            with patch.object(
+                installer.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+            ):
+                installer.validate_resumable_install_targets(top, [installer.DISTROS["2"]])
+
+    def test_bootstrap_resumes_after_distrobox_setup_failure(self):
+        distro = installer.DISTROS["2"]
+        username = "alesh"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / distro["id"]
+            metadata = target / "etc" / "multiboot"
+            metadata.mkdir(parents=True)
+            (target / "etc" / "fedora-release").touch()
+            (target / "etc" / "passwd").write_text(
+                f"root:x:0:0:root:/root:/bin/bash\n{username}:x:1000:1000::/home/{username}:/bin/bash\n"
+            )
+            (metadata / "os-id").write_text(f"{distro['id']}\n")
+            (metadata / "initial-user").write_text(f"{username}\n")
+            (target / "boot").mkdir()
+            (target / "boot" / "vmlinuz-6.0.0").touch()
+            (target / "boot" / "initramfs-6.0.0.img").touch()
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "get_arch_spec", return_value={"efi_suffix": "x64"}),
+                patch.object(installer, "run") as run,
+                patch.object(installer, "configure_distrobox") as configure,
+            ):
+                entry = installer._bootstrap_distro(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    distro,
+                    {"username": username},
+                    {},
+                    installer.FONT_POLICY_ALTERNATIVES,
+                    False,
+                    False,
+                )
+
+        configure.assert_called_once_with(target, distro, "/dev/btrfs", username)
+        self.assertEqual(entry["kernel"], "/vmlinuz-6.0.0")
+        self.assertEqual(entry["initrd"], "/initramfs-6.0.0.img")
+        self.assertEqual(run.call_args_list[-1], call(["umount", "-R", str(target)]))
+
+    def test_configure_distrobox_copies_workspace_launcher(self):
+        distro = installer.DISTROS["2"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            (target / "etc").mkdir()
+            (target / "etc" / "fstab").write_text("")
+            with patch.object(installer.subprocess, "check_output", return_value="btrfs-uuid"):
+                installer.configure_distrobox(target, distro, "/dev/nvme1n1p3", "alesh")
+
+            source = Path(installer.__file__).resolve().with_name("multiboot_distrobox.sh")
+            installed = target / "usr" / "local" / "bin" / "multiboot-distrobox"
+            self.assertEqual(installed.read_bytes(), source.read_bytes())
+            self.assertTrue(installed.stat().st_mode & 0o111)
+
+    def test_rpmfusion_release_rpms_are_installed_without_enabling_conflicting_repos(self):
+        packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
+        with patch.object(installer, "run") as run:
+            installer.install_fedora_rpmfusion_repositories(Path("/target"), "x86_64", packages)
+
+        run.assert_called_once_with(
+            [
+                "dnf",
+                "-y",
+                "--use-host-config",
+                "--installroot=/target",
+                "--forcearch=x86_64",
+                "--disablerepo=*",
+                "install",
+                *packages,
+            ]
+        )
+
+    def test_fedora_h264_install_failure_warns_without_aborting(self):
+        target = Path("/target")
+        output = io.StringIO()
+        with (
+            patch.object(
+                installer,
+                "chroot_run",
+                side_effect=[
+                    subprocess.CompletedProcess(["rpm"], 1, "", ""),
+                    subprocess.CompletedProcess(["rpm"], 0, "", ""),
+                    subprocess.CompletedProcess(["dnf"], 1, "", ""),
+                ],
+            ) as chroot_run,
+            redirect_stdout(output),
+        ):
+            installer.enable_fedora_firefox_h264(target)
+
+        self.assertEqual(
+            chroot_run.call_args_list[-1],
+            call(
+                target,
+                ["dnf", "-y", "--setopt=retries=1", "swap", "ffmpeg-free", "ffmpeg", "--allowerasing"],
+                check=False,
+            ),
+        )
+        self.assertIn("continuing without full Fedora H.264 support", output.getvalue())
+
+    def test_microsoft_font_prerequisite_failure_warns_and_cleans_cached_rpm(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "target"
+            rpm_cache_path = Path(temp_dir) / installer.MSTTCORE_FONTS_RPM_NAME
+            rpm_cache_path.write_bytes(b"verified rpm")
+            with (
+                patch.object(
+                    installer,
+                    "chroot_run",
+                    return_value=subprocess.CompletedProcess(["dnf"], 1, "", ""),
+                ) as chroot_run,
+                redirect_stdout(output),
+            ):
+                installer.install_fedora_microsoft_fonts(target, rpm_cache_path)
+
+            self.assertFalse(target.joinpath("var", "tmp", installer.MSTTCORE_FONTS_RPM_NAME).exists())
+            self.assertIn("continuing without Microsoft fonts", output.getvalue())
+
+        chroot_run.assert_called_once_with(
+            target,
+            ["dnf", "-y", "--setopt=retries=1", "install", "cabextract", "curl", "fontconfig"],
+            check=False,
+        )
+
+    def test_microsoft_font_package_failure_warns_and_cleans_cached_rpm(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "target"
+            rpm_cache_path = Path(temp_dir) / installer.MSTTCORE_FONTS_RPM_NAME
+            rpm_cache_path.write_bytes(b"verified rpm")
+            with (
+                patch.object(
+                    installer,
+                    "chroot_run",
+                    side_effect=[
+                        subprocess.CompletedProcess(["dnf"], 0, "", ""),
+                        subprocess.CompletedProcess(["rpm"], 1, "", ""),
+                    ],
+                ) as chroot_run,
+                redirect_stdout(output),
+            ):
+                installer.install_fedora_microsoft_fonts(target, rpm_cache_path)
+
+            self.assertFalse(target.joinpath("var", "tmp", installer.MSTTCORE_FONTS_RPM_NAME).exists())
+            self.assertIn("continuing without them", output.getvalue())
+
+        self.assertEqual(
+            chroot_run.call_args_list[-1],
+            call(
+                target,
+                ["rpm", "--nosignature", "-Uvh", f"/var/tmp/{installer.MSTTCORE_FONTS_RPM_NAME}"],
+                check=False,
+            ),
+        )
+
+    def test_chroot_env_uses_host_dns_and_restores_target_resolver_symlink(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            host_resolver = Path(temp_dir) / "host-resolv.conf"
+            host_resolver.write_text("nameserver 192.0.2.53\n")
+            target = Path(temp_dir) / "target"
+            target_resolver = target / "etc" / "resolv.conf"
+            target_resolver.parent.mkdir(parents=True)
+            target_resolver.symlink_to("/run/systemd/resolve/stub-resolv.conf")
+
+            with patch.object(installer, "HOST_RESOLV_CONF", host_resolver), patch.object(installer, "run"):
+                with installer.chroot_env(target, mount_run=False, mount_efivars=False):
+                    self.assertFalse(target_resolver.is_symlink())
+                    self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.53\n")
+
+            self.assertTrue(target_resolver.is_symlink())
+            self.assertEqual(os.readlink(target_resolver), "/run/systemd/resolve/stub-resolv.conf")
+
+    def test_chroot_env_restores_regular_target_resolver(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            host_resolver = Path(temp_dir) / "host-resolv.conf"
+            host_resolver.write_text("nameserver 192.0.2.53\n")
+            target = Path(temp_dir) / "target"
+            target_resolver = target / "etc" / "resolv.conf"
+            target_resolver.parent.mkdir(parents=True)
+            target_resolver.write_text("nameserver 192.0.2.54\n")
+            target_resolver.chmod(0o600)
+
+            with patch.object(installer, "HOST_RESOLV_CONF", host_resolver), patch.object(installer, "run"):
+                with installer.chroot_env(target, mount_run=False, mount_efivars=False):
+                    self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.53\n")
+
+            self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.54\n")
+            self.assertEqual(target_resolver.stat().st_mode & 0o777, 0o600)
+
+    def test_flathub_remote_failure_warns_without_aborting(self):
+        output = io.StringIO()
+        target = Path("/target")
+        with (
+            patch.object(installer, "chroot_env", return_value=nullcontext()),
+            patch.object(
+                installer,
+                "chroot_run",
+                return_value=subprocess.CompletedProcess(["flatpak"], 1, "", ""),
+            ) as chroot_run,
+            redirect_stdout(output),
+        ):
+            installer.configure_flathub(target)
+
+        self.assertIn("Could not add the Flathub remote", output.getvalue())
+        self.assertEqual(chroot_run.call_args.kwargs, {"check": False})
+
+    def test_fedora_bootstrap_installs_rpmfusion_repositories(self):
+        distro = next(item for item in installer.DISTROS.values() if item["type"] == "fedora")
+        packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
+        arch = {
+            "efi_suffix": "x64",
+            "family": "amd64",
+            "fedora_arch": "x86_64",
+            "fedora_efi_pkg": "shim-x64",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target_root = Path(temp_dir) / distro["id"]
+            package_cache = Path(temp_dir) / "cache"
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(installer, "MOUNT_ROOT", Path(temp_dir)))
+                stack.enter_context(patch.object(installer, "get_arch_spec", return_value=arch))
+                stack.enter_context(patch.object(installer, "prepare_target_package_cache", return_value=package_cache))
+                stack.enter_context(patch.object(installer, "get_rpmfusion_release_packages", return_value=packages))
+                stack.enter_context(patch.object(installer, "chroot_env", return_value=nullcontext()))
+                run = stack.enter_context(patch.object(installer, "run"))
+                install_repos = stack.enter_context(patch.object(installer, "install_fedora_rpmfusion_repositories"))
+                for helper in (
+                    "install_fedora_starship",
+                    "configure_fedora_dnf",
+                    "ensure_fedora_zram",
+                    "install_fedora_amd_gpu_support",
+                    "install_rpmfusion_appstream_data",
+                    "enable_fedora_firefox_h264",
+                    "create_distro_swapfile",
+                    "provision_virtio_win_iso",
+                    "configure_snapd",
+                    "configure_flathub",
+                    "configure_font_substitutions",
+                    "chroot_run",
+                    "generate_fstab",
+                    "configure_post_chroot",
+                    "configure_distrobox",
+                ):
+                    stack.enter_context(patch.object(installer, helper))
+                installer._bootstrap_distro(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    distro,
+                    {"username": "dev"},
+                    {},
+                    installer.FONT_POLICY_ALTERNATIVES,
+                    False,
+                    False,
+                )
+
+        install_repos.assert_called_once_with(target_root, "x86_64", packages)
+        base_dnf_command = next(call.args[0] for call in run.call_args_list if call.args[0][0] == "dnf")
+        for package in packages:
+            self.assertNotIn(package, base_dnf_command)
+
+    def test_fedora_starship_binary_is_verified_and_installed_atomically(self):
+        archive_buffer = io.BytesIO()
+        with tarfile.open(fileobj=archive_buffer, mode="w:gz") as archive:
+            content = b"starship binary"
+            member = tarfile.TarInfo("starship")
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_dir = Path(temp_dir) / "cache"
+            target = Path(temp_dir) / "target"
+
+            def cache_release(_url, destination, _sha256):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(archive_buffer.getvalue())
+
+            with (
+                patch.object(installer, "CACHE_DIR", cache_dir),
+                patch.object(installer, "download_verified_file", side_effect=cache_release) as download,
+            ):
+                installer.install_fedora_starship(target, "x86_64")
+
+            starship = target / "usr" / "local" / "bin" / "starship"
+            self.assertEqual(starship.read_bytes(), b"starship binary")
+            self.assertTrue(starship.stat().st_mode & 0o111)
+            download.assert_called_once_with(
+                installer.STARSHIP_X86_64_URL,
+                cache_dir / f"starship-v{installer.STARSHIP_VERSION}-x86_64-unknown-linux-gnu.tar.gz",
+                installer.STARSHIP_X86_64_SHA256,
+            )
+
+    def test_fedora_starship_is_optional_on_unsupported_architectures(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(installer, "download_verified_file") as download:
+                installer.install_fedora_starship(Path(temp_dir), "aarch64")
+
+        download.assert_not_called()
+
+    def test_failed_bootstrap_cleans_stale_and_partial_mounts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "debian_gnome"
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "unmount_target_mounts") as cleanup,
+                patch.object(installer, "_bootstrap_distro", side_effect=RuntimeError("bootstrap failed")),
+                self.assertRaisesRegex(RuntimeError, "bootstrap failed"),
+            ):
+                installer.bootstrap_distro(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    installer.DISTROS["3"],
+                    {},
+                    {},
+                    installer.FONT_POLICY_ALTERNATIVES,
+                    False,
+                    False,
+                )
+
+        self.assertEqual(cleanup.call_args_list, [call(target), call(target)])
+
+    def test_stale_target_mounts_are_recursively_unmounted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "debian_gnome"
+            target.mkdir()
+            with (
+                patch.object(
+                    installer,
+                    "mounted_targets_under",
+                    side_effect=[[target / "dev"], []],
+                ),
+                patch.object(installer, "run") as run,
+            ):
+                installer.unmount_target_mounts(target)
+
+        run.assert_called_once_with(["umount", "-R", str(target)])
+
+    def test_add_mode_never_wipes_or_recreates_partitions(self):
+        config = {
+            "device": "/dev/nvme0n1",
+            "targets": ["debian_gnome"],
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "mok",
+            "install_mode": "add",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "install.json"
+            config_path.write_text(json.dumps(config))
+            with (
+                patch.object(installer.os, "geteuid", return_value=0),
+                patch.object(installer, "prepare_installer_cache"),
+                patch.object(installer, "preflight_check"),
+                patch.object(
+                    installer,
+                    "existing_fedora_partitions",
+                    return_value=("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3", {}),
+                ),
+                patch.object(installer, "validate_existing_fedora_pool"),
+                patch.object(installer, "grow_btrfs_partition_if_safe", return_value=False),
+                patch.object(installer, "generate_local_mok", return_value={}),
+                patch.object(installer, "create_btrfs_subvolumes") as create_subvolumes,
+                patch.object(installer, "bootstrap_distro", return_value={"distro": installer.DISTROS["3"]}),
+                patch.object(installer, "setup_refind_and_shim") as setup_refind,
+                patch.object(installer, "check_and_wipe_disk") as wipe_disk,
+                patch.object(installer, "create_partitions") as create_partitions,
+            ):
+                installer.main(["--config-json", str(config_path)])
+
+        wipe_disk.assert_not_called()
+        create_partitions.assert_not_called()
+        create_subvolumes.assert_called_once_with(
+            "/dev/nvme0n1p3",
+            [installer.DISTROS["3"]],
+            additive=True,
+            grow_filesystem=True,
+        )
+        self.assertTrue(setup_refind.call_args.kwargs["additive"])
+
+    def test_maintenance_resolves_efi_and_boot_from_the_selected_btrfs_disk(self):
+        with (
+            patch.object(
+                multiboot_maint.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["blkid"], 0, "", ""),
+            ),
+            patch("builtins.input", return_value="/dev/nvme0n1p3"),
+            patch.object(multiboot_maint.subprocess, "check_output", return_value="nvme0n1"),
+            patch.object(
+                installer,
+                "existing_fedora_partitions",
+                return_value=("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3", {}),
+            ),
+        ):
+            partitions = multiboot_maint.find_partitions()
+
+        self.assertEqual(partitions, ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+
+    def test_maintenance_accepts_the_selected_whole_disk(self):
+        with (
+            patch.object(
+                multiboot_maint.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["blkid"], 0, "", ""),
+            ),
+            patch("builtins.input", return_value="/dev/nvme1n1"),
+            patch.object(multiboot_maint.subprocess, "check_output", return_value="") as get_parent,
+            patch.object(
+                installer,
+                "existing_fedora_partitions",
+                return_value=("/dev/nvme1n1p1", "/dev/nvme1n1p2", "/dev/nvme1n1p3", {}),
+            ) as detect_partitions,
+        ):
+            partitions = multiboot_maint.find_partitions()
+
+        get_parent.assert_called_once_with(["lsblk", "-dn", "-o", "PKNAME", "/dev/nvme1n1"], text=True)
+        detect_partitions.assert_called_once_with("/dev/nvme1n1")
+        self.assertEqual(partitions, ("/dev/nvme1n1p1", "/dev/nvme1n1p2", "/dev/nvme1n1p3"))
+
+    def test_refind_sync_copies_only_latest_non_rescue_fedora_kernel_pair(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            efi_mount = root / "efi"
+            boot_mount = root / "boot"
+            boot_mount.mkdir()
+            for name in (
+                "vmlinuz-6.12.2",
+                "initramfs-6.12.2.img",
+                "vmlinuz-6.11.8",
+                "initramfs-6.11.8.img",
+                "vmlinuz-0-rescue-machineid",
+                "initramfs-0-rescue-machineid.img",
+            ):
+                (boot_mount / name).write_bytes(name.encode())
+
+            fedora_efi = efi_mount / "EFI" / "refind" / "fedora"
+            fedora_efi.mkdir(parents=True)
+            for name in (
+                "vmlinuz-6.11.8",
+                "initramfs-6.11.8.img",
+                "initramfs-0-rescue-old.img",
+            ):
+                (fedora_efi / name).write_bytes(b"old")
+
+            with (
+                patch.object(multiboot_maint, "EFI_MNT", efi_mount),
+                patch.object(multiboot_maint, "BOOT_MNT", boot_mount),
+                patch.object(multiboot_maint, "list_installed_os_folders", return_value=["fedora_gnome"]),
+                patch.object(multiboot_maint, "build_existing_android_refind_stanza", return_value=""),
+                patch.object(multiboot_maint.subprocess, "check_output", return_value="test-uuid\n"),
+                patch.object(multiboot_maint, "run"),
+            ):
+                multiboot_maint.sync_refind_kernels(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    windows_devices=[],
+                    external_refind=[],
+                )
+
+            self.assertEqual(
+                {path.name for path in fedora_efi.iterdir()},
+                {"vmlinuz-6.12.2", "initramfs-6.12.2.img"},
+            )
+            refind_conf = (efi_mount / "EFI" / "refind" / "refind.conf").read_text()
+            self.assertIn("/EFI/refind/fedora/vmlinuz-6.12.2", refind_conf)
+            self.assertIn("/EFI/refind/fedora/initramfs-6.12.2.img", refind_conf)
+            self.assertNotIn("rescue", refind_conf)
+
+    def test_existing_fedora_verification_recognizes_stock_and_pool_layouts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            (top / "root" / "etc").mkdir(parents=True)
+            (top / "root" / "etc" / "fedora-release").touch()
+            installer.verify_existing_fedora(top)
+
+            (top / "root").rename(top / "fedora_kde")
+            (top / "fedora_kde" / "@").mkdir()
+            (top / "fedora_kde" / "@" / "etc").mkdir()
+            (top / "fedora_kde" / "@" / "etc" / "fedora-release").touch()
+            installer.verify_existing_fedora(top)
+
+
+if __name__ == "__main__":
+    unittest.main()

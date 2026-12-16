@@ -14,15 +14,15 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Dual Swap: Keeps the existing per-distro Btrfs swapfile enabled and also configures zram. Fedora checks for `zram-generator-defaults` and installs it if missing; Debian enables `zram-tools` with `PERCENT=50`; Alpine enables `zram-init` through OpenRC with a zram swap sized to half of detected RAM.
 - End-to-End UEFI Secure Boot: Chains Microsoft-CA-signed shim → locally MOK-signed rEFInd (`grub<arch>.efi`) + MOK-signed `btrfs_<arch>.efi` → signed kernels. Fedora enables akmods with the enrolled MOK key; Debian installs DKMS, build tools, and kernel headers and enables DKMS builds for all installed kernels with MOK signing. Alpine installs AKMS and LTS kernel development files, then signs AKMS modules after kernel rebuilds and before boot; it also re-signs LTS kernel updates through `kernel-hooks`.
 - Fedora DNF & RPM Fusion: Configures DNF for up to 10 parallel package downloads and retains its package cache. Enables the official RPM Fusion free/nonfree repositories and installs their AppStream metadata so GNOME Software and Discover can display repository apps.
-- Microsoft fonts: Before disk setup, choose to install Microsoft fonts (which requires accepting Microsoft's EULA) or use open-source alternatives only. The installer uses the appropriate installation method for each distribution without asking you to choose by distro. Caladea/Carlito substitute for Cambria/Calibri where packaged; Alpine uses Noto Serif for Cambria and Carlito for Calibri.
+- Microsoft fonts: Before disk setup, choose to install Microsoft fonts (which requires accepting Microsoft's EULA) or use open-source alternatives only. The installer uses the appropriate installation method for each distribution without asking you to choose by distro. Caladea/Carlito substitute for Cambria/Calibri where packaged; Alpine uses Noto Serif for Cambria and Carlito for Calibri. If Fedora repositories or font-download servers are unavailable, installation continues with a warning and without Microsoft fonts.
 - Automated Snapper Baseline & Rollbacks: Fedora and Debian initialize Snapper (`root` config) mapped to `<os_id>/@snapshots` and capture an immediate clean baseline; Fedora also adds DNF5 transaction hooks. Alpine 3.24 does not package Snapper, so its `@snapshots` subvolume remains empty.
 - etckeeper: Installs and initializes Git-backed `/etc` history on Fedora, Debian, and Alpine. Fedora's DNF5 plugin and Debian/APK package hooks track package changes; systemd's daily timer is enabled on Fedora and Debian, and Alpine's daily cron job is enabled through OpenRC.
 - Debian APT Sources: Enables `main`, `contrib`, `non-free`, and `non-free-firmware` for Debian package and security repositories in every install.
 - Flatpak & Flathub: Installs Flatpak on Fedora, Debian, and Alpine, and enables the system-wide Flathub remote for each installation.
 - Snap: Installs `snapd`, enables `snapd.socket`, and configures the `/snap` classic path on Fedora and Debian; maintenance can apply this to existing systems.
-- Desktop Software Stores: Selects GNOME Software or Plasma Discover per desktop, with Flatpak/Snap backends where packaged. Fedora's GNOME Software build includes Flatpak support but does not package its Snap plugin.
+- Desktop Software Stores: Selects GNOME Software or Plasma Discover per desktop, with Flatpak/Snap backends where packaged. Fedora's GNOME Software build includes Flatpak support but does not package its Snap plugin. Chrooted commands temporarily use the host DNS resolver; if Flathub is still unreachable, the installer warns and continues without registering the remote.
 - Debian Firefox: Enables ExtRepo's `contrib` and `non-free` policies in `/etc/extrepo/config.yaml`, then enables the Mozilla repository and installs its `firefox` package on both Debian desktop variants, replacing `firefox-esr`; maintenance can apply the change to existing Debian systems.
-- Firefox H.264 playback: Installs RPM Fusion's full `ffmpeg` build on Fedora (swapping `ffmpeg-free` when present) and Debian's `ffmpeg` package. Alpine does not include Firefox in this installer. Maintenance can configure existing Fedora and Debian systems.
+- Firefox H.264 playback: Installs RPM Fusion's full `ffmpeg` build on Fedora (swapping `ffmpeg-free` when present) and Debian's `ffmpeg` package. If Fedora repositories are unreachable, installation continues with a warning and without full H.264 support; maintenance action 13 can retry later. Alpine does not include Firefox in this installer. Maintenance can configure existing Fedora and Debian systems.
 - Alpine Network: Configures `eth0` for DHCP and enables OpenRC networking at boot so installed Alpine systems have network connectivity.
 - Zsh, Zinit & Starship: Installs and configures a fast Zsh setup for the initial user on Fedora, Debian, and Alpine, with setup steps for macOS and MSYS2.
 - NTP: Configures Chrony to use `europe.pool.ntp.org` on Fedora, Debian, and Alpine, and enables it at boot; maintenance can update existing systems.
@@ -116,7 +116,6 @@ Without `--live-root`, `list` and `enter` support all installed supported OS IDs
 ### 1. Fresh Multi-Distro Installation
 
 ```bash
-chmod +x multi_distro_installer.py multiboot_maint.py win11_vm.py
 sudo ./multi_distro_installer.py
 ```
 
@@ -125,6 +124,16 @@ sudo ./multi_distro_installer.py
 3. Target OS Selection: Enter comma-separated numbers of the systems to deploy. When Android is selected, provide its local image directory or archive and userdata size before confirming the disk wipe.
 4. Downloads: Linux distro downloads reuse cached files and fetch missing files automatically.
 5. Initial User: For Linux installations, enforces `UID 1000` / `GID 1000` and sets initial user, root, and MOK enrollment passwords. Android-only installs prompt for the MOK enrollment password; Android's first-run wizard handles its user setup.
+
+### Add Systems to an Existing Fedora Btrfs Installation
+
+Select **Add systems to existing Fedora Btrfs** in the GUI, or run the CLI with:
+
+```bash
+sudo ./multi_distro_installer.py --add-to-existing
+```
+
+This mode supports Fedora, Debian, and Alpine; it detects Fedora's EFI, `/boot`, and Btrfs partitions (including this installer's `MULTIBOOT_POOL` layout) and adds new Btrfs subvolumes without formatting or moving existing partitions. The Btrfs partition is extended only when it is unmounted and directly adjacent unallocated space follows it; otherwise the existing filesystem is used as-is. Existing data and subvolumes are preserved. Fedora targets may add or update kernel files on the shared `/boot` partition. The installer adds a rEFInd menu entry while retaining installer-managed entries. Existing installed system IDs are not overwritten; recognizable incomplete installer subvolume trees can be resumed after a failed bootstrap. Android is not available in this mode because it requires new GPT partitions.
 
 ### 2. WSL2 Multi-Distro Installation
 
@@ -184,7 +193,7 @@ python -m pip install ".[gui]"
 python -m gui.app
 ```
 
-The GUI uses `pkexec` for privileged Linux actions and an OS-aware navigation set: fresh install/maintenance/KVM on Linux, and WSL/WSA on Windows.
+The GUI uses `pkexec` for privileged Linux actions and an OS-aware navigation set: fresh or additive Fedora-Btrfs installs/maintenance/KVM on Linux, and WSL/WSA on Windows.
 
 Launch the GUI from the installer CLI with:
 
@@ -192,11 +201,11 @@ Launch the GUI from the installer CLI with:
 sudo ./multi_distro_installer.py --gui
 ```
 
-If PyQt6 is missing, the command asks for confirmation before installing the project's `gui` extra, then starts the interface without running the disk-install preflight.
+If PyQt6 is missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`), then starts the interface without running the disk-install preflight. This avoids requiring `pip` in the system Python.
 
 ### Zsh, Zinit & Starship
 
-Each installed Fedora, Debian, and Alpine system installs Zsh, Git, curl, and Starship from its native package repositories, and sets the initial user's login shell to Zsh. Git's global `init.defaultBranch` is set to `main` for both root and the initial user. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
+Each installed Fedora, Debian, and Alpine system installs Zsh, Git, and curl, and sets the initial user's login shell to Zsh. Debian and Alpine install Starship from their native package repositories; Fedora x86_64 installs the pinned, SHA-256-verified upstream binary because Starship is not available in Fedora 45's repositories. On other Fedora architectures, Starship remains optional and the prompt configuration falls back to the regular shell prompt. Git's global `init.defaultBranch` is set to `main` for both root and the initial user. Debian installs `bash-completion` and `command-not-found`; Fedora installs `bash-completion` and `PackageKit-command-not-found`; Alpine installs `bash-completion` and `command-not-found`, whose hook supports BusyBox `ash`. These packages do not change the default shell; Alpine's `bash-completion` is for Bash sessions, while `ash` is provided by BusyBox. Alpine also installs `shadow` and `ncurses`; Fedora installs `util-linux-user`.
 
 The installer copies the portable [`config/zsh/.zshrc`](./config/zsh/.zshrc) and [`config/zsh/starship.toml`](./config/zsh/starship.toml) into the initial user's home directory. Zinit manages syntax highlighting, completions, and autosuggestions; it and its plugins are downloaded the first time Zsh starts, so the first interactive shell needs network access.
 
@@ -251,7 +260,7 @@ sudo ./multiboot_maint.py
 10. Configure Europe NTP server: Installs/enables Chrony and sets `europe.pool.ntp.org` on every installed supported system.
 11. Configure x86 compatibility for this architecture: Enables Debian `i386` with native-package filtering on amd64; on arm64 it configures Box64, binfmt, Debian Box86/foreign architectures, and available matching compatibility libraries. Alpine cannot install foreign-architecture packages.
 12. Verify Box64 binfmt support on this system: Executes minimal x86_64 and 32-bit x86 ELF smoke tests through the active kernel handlers; run after rebooting into a configured arm64 system.
-13. Enable Firefox H.264 playback: Installs Fedora's RPM Fusion `ffmpeg` or Debian's `ffmpeg` package on existing installations.
+13. Enable Firefox H.264 playback: Installs Fedora's RPM Fusion `ffmpeg` or Debian's `ffmpeg` package on existing installations. Fedora reports a warning and continues if the repositories are unreachable.
 14. Set up Distrobox: Installs Podman and Distrobox and configures the cross-OS launcher for each installed Fedora, Debian, and Alpine system.
 15. Install / Reinstall Android: Select a directory containing `boot.img` and `super.img` (optionally under `IMAGES/`), a fastboot ZIP, OTA ZIP, or tar archive; choose userdata size and confirm replacement if Android partitions already exist. Android provisioning requires `mkfs.f2fs`, `mkfs.ext4`, `sgdisk`, `btrfs`, `partprobe`, `udevadm`, `lsblk`, `blockdev`, `dd`, `sbsign`, `sbverify`, `mokutil`, `openssl`, `mount`, and `umount`; sources containing `payload.bin` also require `lpmake`, while sparse `super.img` files require `simg2img`.
 16. Wipe Android: Removes Android GPT partitions and expands `MULTIBOOT_POOL` to reclaim the space.

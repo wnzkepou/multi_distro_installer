@@ -54,12 +54,20 @@ def find_partitions():
         return res.stdout.strip() or None
 
     p_btrfs = by_label("MULTIBOOT_POOL")
-    p_efi = by_label("EFI")
-    p_boot = by_label("FEDORA_BOOT")
-
     if not p_btrfs:
-        p_btrfs = input("Could not auto-detect MULTIBOOT_POOL. Enter Btrfs partition (e.g., /dev/nvme0n1p3): ").strip()
-    return p_efi, p_boot, p_btrfs
+        p_btrfs = input(
+            "Could not auto-detect MULTIBOOT_POOL. Enter the Fedora Btrfs partition or its disk "
+            "(e.g., /dev/nvme0n1p3 or /dev/nvme0n1): "
+        ).strip()
+    if not p_btrfs:
+        sys.exit("Error: A Btrfs partition or disk is required.")
+
+    parent = subprocess.check_output(["lsblk", "-dn", "-o", "PKNAME", p_btrfs], text=True).strip()
+    disk = f"/dev/{parent}" if parent else p_btrfs
+    p_efi, p_boot, detected_btrfs, _ = installer.existing_fedora_partitions(disk)
+    if parent and os.path.realpath(detected_btrfs) != os.path.realpath(p_btrfs):
+        sys.exit(f"Error: {p_btrfs} does not match the detected Fedora Btrfs partition.")
+    return p_efi, p_boot, p_btrfs if parent else detected_btrfs
 
 
 def mount_pool(p_btrfs: str):
@@ -212,7 +220,7 @@ def discover_windows_installations(excluded_disk: str | None = None) -> list[dic
                 efi_mounted_here = False
                 try:
                     if efi_mount is None:
-                        efi_mount = WINDOWS_MOUNT / "efi"
+                        efi_mount = WINDOWS_MOUNT.with_name(f"{WINDOWS_MOUNT.name}_efi")
                         efi_mounted_here = _mount_read_only(str(efi["path"]), efi_mount)
                     if (efi_mount / "EFI" / "Microsoft" / "Boot" / "bootmgfw.efi").is_file():
                         efi_device = str(efi["path"])
@@ -935,15 +943,34 @@ def sync_refind_kernels(
         if match:
             existing_android_stanza = match.group(0).rstrip()
 
+    fedora_kernel_pair = None
     if p_boot:
         BOOT_MNT.mkdir(parents=True, exist_ok=True)
         run(["mount", p_boot, str(BOOT_MNT)])
-        fedora_efi_dir = EFI_MNT / "EFI" / "refind" / "fedora"
-        fedora_efi_dir.mkdir(parents=True, exist_ok=True)
-        for source in sorted(BOOT_MNT.glob("vmlinuz-*")):
-            shutil.copy2(source, fedora_efi_dir / source.name)
-        for source in sorted(BOOT_MNT.glob("initramfs-*.img")):
-            shutil.copy2(source, fedora_efi_dir / source.name)
+        kernels = sorted(
+            kernel for kernel in BOOT_MNT.glob("vmlinuz-*") if not kernel.name.startswith("vmlinuz-0-rescue-")
+        )
+        initrds = {initrd.name for initrd in BOOT_MNT.glob("initramfs-*.img")}
+        for kernel in reversed(kernels):
+            suffix = kernel.name.removeprefix("vmlinuz-")
+            initrd = BOOT_MNT / f"initramfs-{suffix}.img"
+            if initrd.name in initrds and not suffix.startswith("0-rescue-"):
+                fedora_kernel_pair = kernel, initrd
+                break
+
+        if fedora_kernel_pair:
+            fedora_efi_dir = EFI_MNT / "EFI" / "refind" / "fedora"
+            fedora_efi_dir.mkdir(parents=True, exist_ok=True)
+            kernel, initrd = fedora_kernel_pair
+            required_names = {kernel.name, initrd.name}
+            existing_images = list(fedora_efi_dir.glob("vmlinuz-*")) + list(
+                fedora_efi_dir.glob("initramfs-*.img")
+            )
+            for existing in existing_images:
+                if existing.name not in required_names and (existing.is_file() or existing.is_symlink()):
+                    existing.unlink()
+            shutil.copy2(kernel, fedora_efi_dir / kernel.name)
+            shutil.copy2(initrd, fedora_efi_dir / initrd.name)
 
     stanzas = [
         "# Synced by Multi-Distro Maintenance Helper",
@@ -959,17 +986,8 @@ def sync_refind_kernels(
         pretty_name = distro_names.get(os_id, os_id.replace("_", " ").title())
 
         if os_id.startswith("fedora") and p_boot:
-            kernels = sorted(BOOT_MNT.glob("vmlinuz-*"))
-            initrds = sorted(BOOT_MNT.glob("initramfs-*.img"))
-            paired = None
-            for kernel in reversed(kernels):
-                suffix = kernel.name.removeprefix("vmlinuz-")
-                initrd = BOOT_MNT / f"initramfs-{suffix}.img"
-                if initrd in initrds:
-                    paired = (kernel, initrd)
-                    break
-            if paired:
-                kernel, initrd = paired
+            if fedora_kernel_pair:
+                kernel, initrd = fedora_kernel_pair
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
