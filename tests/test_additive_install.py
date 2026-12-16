@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -347,6 +348,57 @@ class AdditiveInstallTests(unittest.TestCase):
                 check=False,
             ),
         )
+
+    def test_chroot_env_uses_host_dns_and_restores_target_resolver_symlink(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            host_resolver = Path(temp_dir) / "host-resolv.conf"
+            host_resolver.write_text("nameserver 192.0.2.53\n")
+            target = Path(temp_dir) / "target"
+            target_resolver = target / "etc" / "resolv.conf"
+            target_resolver.parent.mkdir(parents=True)
+            target_resolver.symlink_to("/run/systemd/resolve/stub-resolv.conf")
+
+            with patch.object(installer, "HOST_RESOLV_CONF", host_resolver), patch.object(installer, "run"):
+                with installer.chroot_env(target, mount_run=False, mount_efivars=False):
+                    self.assertFalse(target_resolver.is_symlink())
+                    self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.53\n")
+
+            self.assertTrue(target_resolver.is_symlink())
+            self.assertEqual(os.readlink(target_resolver), "/run/systemd/resolve/stub-resolv.conf")
+
+    def test_chroot_env_restores_regular_target_resolver(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            host_resolver = Path(temp_dir) / "host-resolv.conf"
+            host_resolver.write_text("nameserver 192.0.2.53\n")
+            target = Path(temp_dir) / "target"
+            target_resolver = target / "etc" / "resolv.conf"
+            target_resolver.parent.mkdir(parents=True)
+            target_resolver.write_text("nameserver 192.0.2.54\n")
+            target_resolver.chmod(0o600)
+
+            with patch.object(installer, "HOST_RESOLV_CONF", host_resolver), patch.object(installer, "run"):
+                with installer.chroot_env(target, mount_run=False, mount_efivars=False):
+                    self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.53\n")
+
+            self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.54\n")
+            self.assertEqual(target_resolver.stat().st_mode & 0o777, 0o600)
+
+    def test_flathub_remote_failure_warns_without_aborting(self):
+        output = io.StringIO()
+        target = Path("/target")
+        with (
+            patch.object(installer, "chroot_env", return_value=nullcontext()),
+            patch.object(
+                installer,
+                "chroot_run",
+                return_value=subprocess.CompletedProcess(["flatpak"], 1, "", ""),
+            ) as chroot_run,
+            redirect_stdout(output),
+        ):
+            installer.configure_flathub(target)
+
+        self.assertIn("Could not add the Flathub remote", output.getvalue())
+        self.assertEqual(chroot_run.call_args.kwargs, {"check": False})
 
     def test_fedora_bootstrap_installs_rpmfusion_repositories(self):
         distro = next(item for item in installer.DISTROS.values() if item["type"] == "fedora")

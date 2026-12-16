@@ -40,6 +40,7 @@ LEGACY_CACHE_DIR = Path("/var/cache/multiboot_installer")
 REFIND_CACHE_DIR = Path("/var/tmp/multiboot_installer_cache")
 MOK_DIR = CACHE_DIR / "mok"
 MOUNT_ROOT = Path("/mnt/multiboot_target")
+HOST_RESOLV_CONF = Path("/etc/resolv.conf")
 BTRFS_OPTS = "defaults,noatime,compress=zstd:1,space_cache=v2"
 BTRFS_NOCOW_OPTS = "defaults,noatime,nodatacow"
 EFI_SYSTEM_PARTITION_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -732,6 +733,42 @@ def preflight_check():
 
 
 @contextmanager
+def temporary_chroot_resolv_conf(target: Path):
+    try:
+        host_resolv_conf = HOST_RESOLV_CONF.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(f"Unable to read host DNS configuration from {HOST_RESOLV_CONF}.") from exc
+    if not host_resolv_conf.strip():
+        raise RuntimeError(f"Host DNS configuration is empty: {HOST_RESOLV_CONF}.")
+
+    target_resolv_conf = target / "etc" / "resolv.conf"
+    target_resolv_conf.parent.mkdir(parents=True, exist_ok=True)
+    original_link = os.readlink(target_resolv_conf) if target_resolv_conf.is_symlink() else None
+    original_contents = None
+    original_mode = 0o644
+    if original_link is None and target_resolv_conf.exists():
+        if not target_resolv_conf.is_file():
+            raise RuntimeError(f"Unexpected resolver configuration path in target: {target_resolv_conf}.")
+        original_contents = target_resolv_conf.read_bytes()
+        original_mode = stat.S_IMODE(target_resolv_conf.stat().st_mode)
+
+    try:
+        if original_link is not None or original_contents is not None:
+            target_resolv_conf.unlink()
+        target_resolv_conf.write_bytes(host_resolv_conf)
+        target_resolv_conf.chmod(0o644)
+        yield
+    finally:
+        if target_resolv_conf.is_symlink() or target_resolv_conf.exists():
+            target_resolv_conf.unlink()
+        if original_link is not None:
+            target_resolv_conf.symlink_to(original_link)
+        elif original_contents is not None:
+            target_resolv_conf.write_bytes(original_contents)
+            target_resolv_conf.chmod(original_mode)
+
+
+@contextmanager
 def chroot_env(
     target: Path,
     extra_binds: list[tuple[Path, Path]] | None = None,
@@ -745,22 +782,23 @@ def chroot_env(
         binds.append("sys/firmware/efi/efivars")
 
     mounted = []
-    try:
-        for b in binds:
-            src = Path("/") / b
-            dst = target / b
-            dst.mkdir(parents=True, exist_ok=True)
-            run(["mount", "--bind", str(src), str(dst)])
-            mounted.append(dst)
-        for src, dst in extra_binds or []:
-            src.mkdir(parents=True, exist_ok=True)
-            dst.mkdir(parents=True, exist_ok=True)
-            run(["mount", "--bind", str(src), str(dst)])
-            mounted.append(dst)
-        yield
-    finally:
-        for dst in reversed(mounted):
-            run(["umount", "-l", str(dst)], check=False)
+    with temporary_chroot_resolv_conf(target):
+        try:
+            for b in binds:
+                src = Path("/") / b
+                dst = target / b
+                dst.mkdir(parents=True, exist_ok=True)
+                run(["mount", "--bind", str(src), str(dst)])
+                mounted.append(dst)
+            for src, dst in extra_binds or []:
+                src.mkdir(parents=True, exist_ok=True)
+                dst.mkdir(parents=True, exist_ok=True)
+                run(["mount", "--bind", str(src), str(dst)])
+                mounted.append(dst)
+            yield
+        finally:
+            for dst in reversed(mounted):
+                run(["umount", "-l", str(dst)], check=False)
 
 
 def chroot_run(
@@ -2801,7 +2839,7 @@ def apply_debian_overlay(target: Path):
 
 def configure_flathub(target: Path):
     with chroot_env(target, mount_run=False, mount_efivars=False):
-        chroot_run(
+        result = chroot_run(
             target,
             [
                 FLATPAK_PACKAGE,
@@ -2811,6 +2849,13 @@ def configure_flathub(target: Path):
                 FLATHUB_REMOTE_NAME,
                 FLATHUB_REMOTE_URL,
             ],
+            check=False,
+        )
+    if result.returncode != 0:
+        print(
+            "[WARN] Could not add the Flathub remote; continuing without it. "
+            "Restore network access and add it later with "
+            "`flatpak remote-add --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo`."
         )
 
 
