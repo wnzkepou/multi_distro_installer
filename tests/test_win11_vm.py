@@ -99,7 +99,7 @@ class WindowsVmTests(unittest.TestCase):
             windows_root = mount_root / "Windows" / "System32" / "config"
             windows_root.mkdir(parents=True)
             (windows_root / "SYSTEM").write_bytes(b"system")
-            efi_boot = mount_root / "efi" / "EFI" / "Microsoft" / "Boot"
+            efi_boot = mount_root.with_name(f"{mount_root.name}_efi") / "EFI" / "Microsoft" / "Boot"
             efi_boot.mkdir(parents=True)
             (efi_boot / "bootmgfw.efi").write_bytes(b"boot")
 
@@ -137,7 +137,7 @@ class WindowsVmTests(unittest.TestCase):
             windows_root = mount_root / "Windows" / "System32" / "config"
             windows_root.mkdir(parents=True)
             (windows_root / "SYSTEM").write_bytes(b"system")
-            efi_boot = mount_root / "efi" / "EFI" / "Microsoft" / "Boot"
+            efi_boot = mount_root.with_name(f"{mount_root.name}_efi") / "EFI" / "Microsoft" / "Boot"
             efi_boot.mkdir(parents=True)
             (efi_boot / "bootmgfw.efi").write_bytes(b"boot")
 

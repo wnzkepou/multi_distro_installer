@@ -220,7 +220,7 @@ def discover_windows_installations(excluded_disk: str | None = None) -> list[dic
                 efi_mounted_here = False
                 try:
                     if efi_mount is None:
-                        efi_mount = WINDOWS_MOUNT / "efi"
+                        efi_mount = WINDOWS_MOUNT.with_name(f"{WINDOWS_MOUNT.name}_efi")
                         efi_mounted_here = _mount_read_only(str(efi["path"]), efi_mount)
                     if (efi_mount / "EFI" / "Microsoft" / "Boot" / "bootmgfw.efi").is_file():
                         efi_device = str(efi["path"])
