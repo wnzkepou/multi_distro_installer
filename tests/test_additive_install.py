@@ -14,6 +14,43 @@ import multiboot_maint
 
 
 class AdditiveInstallTests(unittest.TestCase):
+    def test_available_alpine_packages_treats_no_match_as_unavailable(self):
+        output = io.StringIO()
+        with (
+            patch.object(
+                installer,
+                "chroot_run",
+                return_value=subprocess.CompletedProcess(["apk"], 1, "", ""),
+            ) as chroot_run,
+            redirect_stdout(output),
+        ):
+            available = installer.available_alpine_packages(Path("/target"), ("libamdhip64",))
+
+        self.assertEqual(available, [])
+        self.assertIn("Skipping unavailable Alpine AMD/ROCm packages: libamdhip64", output.getvalue())
+        chroot_run.assert_called_once_with(
+            Path("/target"),
+            ["/sbin/apk", "search", "-x", "libamdhip64"],
+            check=False,
+            capture_output=True,
+        )
+
+    def test_available_alpine_packages_preserves_apk_search_errors(self):
+        result = subprocess.CompletedProcess(["apk"], 1, "", "ERROR: repository unavailable")
+        with patch.object(installer, "chroot_run", return_value=result):
+            with self.assertRaises(subprocess.CalledProcessError):
+                installer.available_alpine_packages(Path("/target"), ("libamdhip64",))
+
+    def test_available_alpine_packages_returns_matching_packages(self):
+        with patch.object(
+            installer,
+            "chroot_run",
+            return_value=subprocess.CompletedProcess(["apk"], 0, "mesa-vulkan-ati-1.0\n", ""),
+        ):
+            available = installer.available_alpine_packages(Path("/target"), ("mesa-vulkan-ati",))
+
+        self.assertEqual(available, ["mesa-vulkan-ati"])
+
     def test_cli_exposes_add_to_existing_mode(self):
         self.assertTrue(installer.parse_args(["--add-to-existing"]).add_to_existing)
 

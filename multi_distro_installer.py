@@ -534,7 +534,19 @@ def available_alpine_packages(target: Path, candidates: tuple[str, ...]) -> list
     available = []
     unavailable = []
     for package in candidates:
-        result = chroot_run(target, ["/sbin/apk", "search", "-x", package], capture_output=True)
+        result = chroot_run(
+            target,
+            ["/sbin/apk", "search", "-x", package],
+            check=False,
+            capture_output=True,
+        )
+        if result.returncode == 1:
+            if (result.stdout or "").strip() or (result.stderr or "").strip():
+                result.check_returncode()
+            unavailable.append(package)
+            continue
+        if result.returncode != 0:
+            result.check_returncode()
         if (result.stdout or "").strip():
             available.append(package)
         else:
