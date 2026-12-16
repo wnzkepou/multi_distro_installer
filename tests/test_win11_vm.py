@@ -206,6 +206,25 @@ class WindowsVmTests(unittest.TestCase):
         self.assertEqual(resolved["disk"], "/dev/sda")
         self.assertEqual(resolved["efi"], "/dev/sda1")
 
+    def test_resolves_windows_disk_from_flat_lsblk_output(self):
+        lsblk_json = (
+            '{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","pttype":"gpt"},'
+            '{"path":"/dev/nvme0n1p1","type":"part","fstype":"vfat","pkname":"nvme0n1","size":"536870912"},'
+            '{"path":"/dev/nvme0n1p3","type":"part","fstype":"ntfs","pkname":"nvme0n1",'
+            '"size":"107374182400"}]}'
+        )
+        with patch.object(win11_vm.subprocess, "check_output", return_value=lsblk_json):
+            resolved = win11_vm.resolve_windows_block_device("/dev/nvme0n1")
+
+        self.assertEqual(
+            resolved,
+            {
+                "device": "/dev/nvme0n1p3",
+                "disk": "/dev/nvme0n1",
+                "efi": "/dev/nvme0n1p1",
+            },
+        )
+
     def test_rejects_partition_as_windows_device(self):
         lsblk_json = '{"blockdevices":[{"path":"/dev/sda4","type":"part","fstype":"ntfs","pttype":null}]}'
         with patch.object(win11_vm.subprocess, "check_output", return_value=lsblk_json):

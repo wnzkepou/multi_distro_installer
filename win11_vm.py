@@ -227,37 +227,60 @@ def resolve_windows_block_device(device: str) -> dict[str, str]:
         text=True,
     )
     rows = json.loads(output).get("blockdevices", [])
-    if len(rows) != 1:
+    devices: list[dict] = []
+
+    def collect(rows: list[dict]) -> None:
+        for row in rows:
+            devices.append(row)
+            collect(row.get("children") or [])
+
+    collect(rows)
+    matching = [
+        row
+        for row in devices
+        if os.path.realpath(str(row.get("path", ""))) == os.path.realpath(device)
+    ]
+    if len(matching) != 1:
         raise RuntimeError(f"Unable to inspect Windows block device {device}")
 
-    root = rows[0]
+    root = matching[0]
     root_type = str(root.get("type", ""))
     if root_type != "disk":
         raise RuntimeError(f"Windows device must be a whole block device, not a partition: {device}")
     if str(root.get("pttype", "")).lower() != "gpt":
         raise RuntimeError(f"Windows block device must use GPT partitioning: {device}")
 
-    disk = device
+    disk = str(root.get("path") or device)
+    partitions: dict[str, dict] = {}
+
+    def collect_partitions(rows: list[dict]) -> None:
+        for row in rows:
+            if row.get("type") == "part":
+                partitions[str(row.get("path", ""))] = row
+            collect_partitions(row.get("children") or [])
+
+    collect_partitions(root.get("children") or [])
+    disk_name = Path(disk).name
+    for row in devices:
+        if (
+            row.get("type") == "part"
+            and Path(str(row.get("pkname") or "")).name == disk_name
+        ):
+            partitions[str(row.get("path", ""))] = row
+
     ntfs_partitions = [
-        child
-        for child in root.get("children", [])
-        if str(child.get("type")) == "part" and str(child.get("fstype", "")).lower() in {"ntfs", "ntfs3"}
+        partition
+        for partition in partitions.values()
+        if str(partition.get("fstype", "")).lower() in {"ntfs", "ntfs3"}
     ]
     if not ntfs_partitions:
         raise RuntimeError(f"No NTFS Windows partition found on {disk}")
     windows_partition = str(max(ntfs_partitions, key=lambda child: int(child.get("size") or 0)).get("path", ""))
 
-    disk_output = subprocess.check_output(
-        ["lsblk", "-J", "-o", "PATH,TYPE,FSTYPE,PKNAME,MOUNTPOINTS", disk],
-        text=True,
-    )
-    disk_root = json.loads(disk_output).get("blockdevices", [])
-    if len(disk_root) != 1:
-        raise RuntimeError(f"Unable to inspect parent disk {disk}")
     efi_partitions = [
-        child
-        for child in disk_root[0].get("children", [])
-        if str(child.get("type")) == "part" and str(child.get("fstype", "")).lower() in {"vfat", "fat32"}
+        partition
+        for partition in partitions.values()
+        if str(partition.get("fstype", "")).lower() in {"vfat", "fat32"}
     ]
     if not efi_partitions:
         raise RuntimeError(f"No EFI System Partition found on {disk}")
