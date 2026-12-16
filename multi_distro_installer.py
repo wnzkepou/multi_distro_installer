@@ -3451,6 +3451,11 @@ def copy_efi_file(source: Path, destination: Path):
         raise
 
 
+def refind_has_matching_mok(refind_dir: Path, mok_der: Path) -> bool:
+    installed_mok = refind_dir / "MOK.der"
+    return installed_mok.is_file() and mok_der.is_file() and installed_mok.read_bytes() == mok_der.read_bytes()
+
+
 def setup_refind_and_shim(
     disk: str,
     p_efi: str,
@@ -3507,7 +3512,13 @@ def setup_refind_and_shim(
             "Error: EFI/ refind.conf is managed by another installation. "
             "It was left untouched; configure the new system's boot entry separately."
         )
-    if additive and refind_dir.exists() and not existing_refind_text and any(refind_dir.iterdir()):
+    if (
+        additive
+        and refind_dir.exists()
+        and not existing_refind_text
+        and any(refind_dir.iterdir())
+        and not refind_has_matching_mok(refind_dir, mok["der"])
+    ):
         run(["umount", str(efi_mnt)])
         sys.exit("Error: EFI/refind contains files but no installer-owned refind.conf; refusing to overwrite it.")
 

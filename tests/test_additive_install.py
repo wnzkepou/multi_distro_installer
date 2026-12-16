@@ -14,6 +14,23 @@ import multiboot_maint
 
 
 class AdditiveInstallTests(unittest.TestCase):
+    def test_refind_partial_setup_requires_matching_mok_marker(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            refind_dir = Path(temp_dir) / "EFI" / "refind"
+            refind_dir.mkdir(parents=True)
+            installed_mok = refind_dir / "MOK.der"
+            current_mok = Path(temp_dir) / "current-MOK.der"
+            installed_mok.write_bytes(b"current MOK")
+            current_mok.write_bytes(b"current MOK")
+
+            self.assertTrue(installer.refind_has_matching_mok(refind_dir, current_mok))
+
+            current_mok.write_bytes(b"different MOK")
+            self.assertFalse(installer.refind_has_matching_mok(refind_dir, current_mok))
+
+            current_mok.unlink()
+            self.assertFalse(installer.refind_has_matching_mok(refind_dir, current_mok))
+
     def test_available_alpine_packages_treats_no_match_as_unavailable(self):
         output = io.StringIO()
         with (
