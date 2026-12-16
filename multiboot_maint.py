@@ -62,7 +62,7 @@ def find_partitions():
     if not p_btrfs:
         sys.exit("Error: A Btrfs partition or disk is required.")
 
-    parent = subprocess.check_output(["lsblk", "-no", "PKNAME", p_btrfs], text=True).strip()
+    parent = subprocess.check_output(["lsblk", "-dn", "-o", "PKNAME", p_btrfs], text=True).strip()
     disk = f"/dev/{parent}" if parent else p_btrfs
     p_efi, p_boot, detected_btrfs, _ = installer.existing_fedora_partitions(disk)
     if parent and os.path.realpath(detected_btrfs) != os.path.realpath(p_btrfs):

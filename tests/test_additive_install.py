@@ -728,7 +728,7 @@ class AdditiveInstallTests(unittest.TestCase):
                 return_value=subprocess.CompletedProcess(["blkid"], 0, "", ""),
             ),
             patch("builtins.input", return_value="/dev/nvme1n1"),
-            patch.object(multiboot_maint.subprocess, "check_output", return_value=""),
+            patch.object(multiboot_maint.subprocess, "check_output", return_value="") as get_parent,
             patch.object(
                 installer,
                 "existing_fedora_partitions",
@@ -737,6 +737,7 @@ class AdditiveInstallTests(unittest.TestCase):
         ):
             partitions = multiboot_maint.find_partitions()
 
+        get_parent.assert_called_once_with(["lsblk", "-dn", "-o", "PKNAME", "/dev/nvme1n1"], text=True)
         detect_partitions.assert_called_once_with("/dev/nvme1n1")
         self.assertEqual(partitions, ("/dev/nvme1n1p1", "/dev/nvme1n1p2", "/dev/nvme1n1p3"))
 
