@@ -4,7 +4,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -263,6 +263,89 @@ class AdditiveInstallTests(unittest.TestCase):
                 "install",
                 *packages,
             ]
+        )
+
+    def test_fedora_h264_install_failure_warns_without_aborting(self):
+        target = Path("/target")
+        output = io.StringIO()
+        with (
+            patch.object(
+                installer,
+                "chroot_run",
+                side_effect=[
+                    subprocess.CompletedProcess(["rpm"], 1, "", ""),
+                    subprocess.CompletedProcess(["rpm"], 0, "", ""),
+                    subprocess.CompletedProcess(["dnf"], 1, "", ""),
+                ],
+            ) as chroot_run,
+            redirect_stdout(output),
+        ):
+            installer.enable_fedora_firefox_h264(target)
+
+        self.assertEqual(
+            chroot_run.call_args_list[-1],
+            call(
+                target,
+                ["dnf", "-y", "--setopt=retries=1", "swap", "ffmpeg-free", "ffmpeg", "--allowerasing"],
+                check=False,
+            ),
+        )
+        self.assertIn("continuing without full Fedora H.264 support", output.getvalue())
+
+    def test_microsoft_font_prerequisite_failure_warns_and_cleans_cached_rpm(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "target"
+            rpm_cache_path = Path(temp_dir) / installer.MSTTCORE_FONTS_RPM_NAME
+            rpm_cache_path.write_bytes(b"verified rpm")
+            with (
+                patch.object(
+                    installer,
+                    "chroot_run",
+                    return_value=subprocess.CompletedProcess(["dnf"], 1, "", ""),
+                ) as chroot_run,
+                redirect_stdout(output),
+            ):
+                installer.install_fedora_microsoft_fonts(target, rpm_cache_path)
+
+            self.assertFalse(target.joinpath("var", "tmp", installer.MSTTCORE_FONTS_RPM_NAME).exists())
+            self.assertIn("continuing without Microsoft fonts", output.getvalue())
+
+        chroot_run.assert_called_once_with(
+            target,
+            ["dnf", "-y", "--setopt=retries=1", "install", "cabextract", "curl", "fontconfig"],
+            check=False,
+        )
+
+    def test_microsoft_font_package_failure_warns_and_cleans_cached_rpm(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "target"
+            rpm_cache_path = Path(temp_dir) / installer.MSTTCORE_FONTS_RPM_NAME
+            rpm_cache_path.write_bytes(b"verified rpm")
+            with (
+                patch.object(
+                    installer,
+                    "chroot_run",
+                    side_effect=[
+                        subprocess.CompletedProcess(["dnf"], 0, "", ""),
+                        subprocess.CompletedProcess(["rpm"], 1, "", ""),
+                    ],
+                ) as chroot_run,
+                redirect_stdout(output),
+            ):
+                installer.install_fedora_microsoft_fonts(target, rpm_cache_path)
+
+            self.assertFalse(target.joinpath("var", "tmp", installer.MSTTCORE_FONTS_RPM_NAME).exists())
+            self.assertIn("continuing without them", output.getvalue())
+
+        self.assertEqual(
+            chroot_run.call_args_list[-1],
+            call(
+                target,
+                ["rpm", "--nosignature", "-Uvh", f"/var/tmp/{installer.MSTTCORE_FONTS_RPM_NAME}"],
+                check=False,
+            ),
         )
 
     def test_fedora_bootstrap_installs_rpmfusion_repositories(self):

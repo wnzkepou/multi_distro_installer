@@ -429,12 +429,28 @@ def install_fedora_microsoft_fonts(target: Path, rpm_cache_path: Path):
     rpm_target_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(rpm_cache_path, rpm_target_path)
     try:
-        chroot_run(target, ["dnf", "-y", "install", "cabextract", "curl", "fontconfig"])
+        dependencies = chroot_run(
+            target,
+            ["dnf", "-y", "--setopt=retries=1", "install", "cabextract", "curl", "fontconfig"],
+            check=False,
+        )
+        if dependencies.returncode != 0:
+            print(
+                "[WARN] Could not install Microsoft font prerequisites; continuing without Microsoft fonts. "
+                "Restore repository access and install the fonts later."
+            )
+            return
         # The verified SHA-256 pins this third-party RPM without trusting an external signing key.
-        chroot_run(
+        result = chroot_run(
             target,
             ["rpm", "--nosignature", "-Uvh", f"/var/tmp/{MSTTCORE_FONTS_RPM_NAME}"],
+            check=False,
         )
+        if result.returncode != 0:
+            print(
+                "[WARN] Microsoft fonts could not be installed; continuing without them. "
+                "Restore network access and retry the font package later."
+            )
     finally:
         rpm_target_path.unlink(missing_ok=True)
 
@@ -2833,9 +2849,15 @@ def enable_fedora_firefox_h264(target: Path):
 
     ffmpeg_free_installed = chroot_run(target, ["rpm", "-q", "ffmpeg-free"], check=False)
     if ffmpeg_free_installed.returncode == 0:
-        chroot_run(target, ["dnf", "-y", "swap", "ffmpeg-free", "ffmpeg", "--allowerasing"])
+        command = ["dnf", "-y", "--setopt=retries=1", "swap", "ffmpeg-free", "ffmpeg", "--allowerasing"]
     else:
-        chroot_run(target, ["dnf", "-y", "install", "ffmpeg", "--allowerasing"])
+        command = ["dnf", "-y", "--setopt=retries=1", "install", "ffmpeg", "--allowerasing"]
+    result = chroot_run(target, command, check=False)
+    if result.returncode != 0:
+        print(
+            "[WARN] Could not install RPM Fusion ffmpeg; continuing without full Fedora H.264 support. "
+            "Check network access and retry with maintenance action 13."
+        )
 
 
 def enable_debian_firefox_h264(target: Path):
