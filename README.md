@@ -116,7 +116,6 @@ Without `--live-root`, `list` and `enter` support all installed supported OS IDs
 ### 1. Fresh Multi-Distro Installation
 
 ```bash
-chmod +x multi_distro_installer.py multiboot_maint.py win11_vm.py
 sudo ./multi_distro_installer.py
 ```
 
