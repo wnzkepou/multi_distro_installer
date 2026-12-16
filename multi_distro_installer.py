@@ -959,6 +959,18 @@ def create_partitions(disk: str) -> tuple[str, str, str]:
     return p_efi, p_boot, p_btrfs
 
 
+def prompt_target_block_device() -> str:
+    while True:
+        disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
+        if not disk:
+            print("A target block device is required.")
+            continue
+        if not Path(disk).is_block_device():
+            print(f"Error: {disk} is not a valid block device.")
+            continue
+        return disk
+
+
 def select_distros(single_mode: bool = False) -> list[DistroConfig]:
     arch = get_arch_spec()
     print(f"\n--- Select Target Systems ({arch['family']} / {arch['fedora_arch']}) ---")
@@ -3196,7 +3208,7 @@ def main(argv: list[str] | None = None):
                 config
             )
         else:
-            disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
+            disk = prompt_target_block_device()
             selected_distros = select_distros(single_mode=False)
             font_policy = ""
             install_rocm = False

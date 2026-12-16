@@ -49,6 +49,25 @@ class GuiBackendTests(unittest.TestCase):
                 }
             )
 
+    def test_target_block_device_prompt_rejects_blank_and_non_block_input(self):
+        with (
+            patch.object(
+                Path,
+                "is_block_device",
+                autospec=True,
+                side_effect=lambda path: path.as_posix() == "/dev/nvme0n1",
+            ),
+            patch("builtins.input", side_effect=["", "/dev/not-a-block-device", "/dev/nvme0n1"]) as mock_input,
+            patch("builtins.print") as mock_print,
+        ):
+            device = multi_distro_installer.prompt_target_block_device()
+
+        self.assertEqual(device, "/dev/nvme0n1")
+        self.assertEqual(mock_input.call_count, 3)
+        printed = "\n".join(str(call.args[0]) for call in mock_print.call_args_list)
+        self.assertIn("target block device is required", printed)
+        self.assertIn("/dev/not-a-block-device is not a valid block device", printed)
+
     def test_disk_wipe_confirmation_can_be_preapproved_by_gui(self):
         lsblk = subprocess.CompletedProcess(
             ["lsblk"],
