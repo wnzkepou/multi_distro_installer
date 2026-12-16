@@ -490,7 +490,16 @@ def install_fedora_microsoft_fonts(target: Path, rpm_cache_path: Path):
     try:
         dependencies = chroot_run(
             target,
-            ["dnf", "-y", "--setopt=retries=1", "install", "cabextract", "curl", "fontconfig"],
+            [
+                "dnf",
+                "-y",
+                "--setopt=retries=1",
+                "install",
+                "cabextract",
+                "curl",
+                "fontconfig",
+                "xorg-x11-font-utils",
+            ],
             check=False,
         )
         if dependencies.returncode != 0:

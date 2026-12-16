@@ -104,6 +104,9 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn(["rc-update", "add", "seatd", "default"], commands)
         self.assertIn(["usermod", "-aG", "seat", "dev"], commands)
 
+    def test_fedora_kde_installs_sddm_display_manager(self):
+        self.assertIn("sddm", installer.DISTROS["1"]["initial_packages"])
+
     def test_cli_exposes_add_to_existing_mode(self):
         self.assertTrue(installer.parse_args(["--add-to-existing"]).add_to_existing)
 
@@ -542,7 +545,16 @@ class AdditiveInstallTests(unittest.TestCase):
 
         chroot_run.assert_called_once_with(
             target,
-            ["dnf", "-y", "--setopt=retries=1", "install", "cabextract", "curl", "fontconfig"],
+            [
+                "dnf",
+                "-y",
+                "--setopt=retries=1",
+                "install",
+                "cabextract",
+                "curl",
+                "fontconfig",
+                "xorg-x11-font-utils",
+            ],
             check=False,
         )
 

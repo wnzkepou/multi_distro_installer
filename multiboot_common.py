@@ -46,6 +46,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "name": "Fedora KDE",
         "type": "fedora",
         "desktop": "@kde-desktop-environment",
+        "initial_packages": ["sddm"],
         "software_center_packages": ["plasma-discover", "plasma-discover-flatpak", "plasma-discover-snap"],
         "dm": "sddm",
         "dm_subvol": "@sddm",
