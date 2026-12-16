@@ -942,6 +942,8 @@ def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict
         raise ValueError("Install mode must be 'wipe' or 'add'")
     if not isinstance(device, str) or not device.startswith("/dev/"):
         raise ValueError("Install configuration requires a valid /dev target device")
+    if not Path(device).is_block_device():
+        raise ValueError(f"Install target is not a block device: {device}")
     if not isinstance(target_ids, list) or not target_ids:
         raise ValueError("Install configuration requires at least one target")
     unknown = [target_id for target_id in target_ids if target_id not in {d["id"] for d in DISTROS.values()}]

@@ -205,7 +205,10 @@ class AdditiveInstallTests(unittest.TestCase):
             "mok_password": "mok",
             "install_mode": "add",
         }
-        with self.assertRaisesRegex(ValueError, "Android cannot be added"):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            self.assertRaisesRegex(ValueError, "Android cannot be added"),
+        ):
             installer.validate_install_config(config)
 
     def test_add_mode_grows_only_into_confirmed_adjacent_free_space(self):

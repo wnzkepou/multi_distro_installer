@@ -24,9 +24,10 @@ class GuiBackendTests(unittest.TestCase):
             "rocm_dev": True,
         }
 
-        device, targets, credentials, font_policy, rocm, rocm_dev = multi_distro_installer.validate_install_config(
-            config
-        )
+        with patch.object(Path, "is_block_device", return_value=True):
+            device, targets, credentials, font_policy, rocm, rocm_dev = (
+                multi_distro_installer.validate_install_config(config)
+            )
 
         self.assertEqual(device, "/dev/test-disk")
         self.assertEqual([target["id"] for target in targets], ["fedora_kde", "android_aosp"])
@@ -48,6 +49,22 @@ class GuiBackendTests(unittest.TestCase):
                     "mok_password": "mok",
                 }
             )
+
+    def test_fresh_installer_config_rejects_non_block_device(self):
+        config = {
+            "device": "/dev/not-a-block-device",
+            "targets": ["fedora_kde"],
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "mok",
+        }
+
+        with (
+            patch.object(Path, "is_block_device", return_value=False),
+            self.assertRaisesRegex(ValueError, "not a block device"),
+        ):
+            multi_distro_installer.validate_install_config(config)
 
     def test_target_block_device_prompt_rejects_blank_and_non_block_input(self):
         with (
