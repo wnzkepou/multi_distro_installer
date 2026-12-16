@@ -228,6 +228,33 @@ def install_fedora_rpmfusion_repositories(target: Path, fedora_arch: str, packag
     )
 
 
+def ensure_fedora_rpmfusion_gpg_keys(target: Path, release: str):
+    share_key_dir = target / "usr" / "share" / "pki" / "rpm-gpg"
+    legacy_key_dir = target / "etc" / "pki" / "rpm-gpg"
+    for repository in ("free", "nonfree"):
+        key_name = f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-{release}"
+        key_path = share_key_dir / key_name
+        if key_path.exists() or key_path.is_symlink():
+            if key_path.is_file():
+                continue
+            raise RuntimeError(f"RPM Fusion GPG key alias is invalid: {key_path}")
+
+        source_name = f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-2020"
+        source_path = next(
+            (
+                directory / source_name
+                for directory in (share_key_dir, legacy_key_dir)
+                if (directory / source_name).is_file()
+            ),
+            None,
+        )
+        if source_path is None:
+            raise RuntimeError(f"RPM Fusion GPG key is missing from the Fedora installroot: {source_name}")
+
+        share_key_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_path, key_path)
+
+
 def install_fedora_starship(target: Path, fedora_arch: str):
     if fedora_arch != "x86_64":
         print(f"[WARN] Skipping optional Starship installation; no pinned Fedora binary for {fedora_arch}.")
@@ -3139,6 +3166,11 @@ def _bootstrap_distro(
             f"--setopt=cachedir={fedora_cache}",
         ]
         rpmfusion_release_packages = get_rpmfusion_release_packages()
+        rpmfusion_release = rpmfusion_release_packages[0].rsplit("release-", 1)[-1].removesuffix(".noarch.rpm")
+        if not rpmfusion_release.isdigit():
+            raise RuntimeError(
+                f"Unable to determine Fedora release version from RPM Fusion package URL: {rpmfusion_release!r}"
+            )
         font_rpm_cache_path = None
         if font_policy == FONT_POLICY_MICROSOFT:
             font_rpm_cache_path = CACHE_DIR / MSTTCORE_FONTS_RPM_NAME
@@ -3197,6 +3229,7 @@ def _bootstrap_distro(
             run(cmd)
             configure_fedora_dnf(target)
             install_fedora_rpmfusion_repositories(target, arch["fedora_arch"], rpmfusion_release_packages)
+            ensure_fedora_rpmfusion_gpg_keys(target, rpmfusion_release)
             install_fedora_starship(target, arch["fedora_arch"])
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)

@@ -392,6 +392,27 @@ class AdditiveInstallTests(unittest.TestCase):
             ]
         )
 
+    def test_missing_rpmfusion_release_aliases_are_copied_from_packaged_keys(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            key_dir = target / "usr" / "share" / "pki" / "rpm-gpg"
+            key_dir.mkdir(parents=True)
+            for repository in ("free", "nonfree"):
+                key = key_dir / f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-2020"
+                key.write_bytes(f"{repository} signing key".encode())
+
+            installer.ensure_fedora_rpmfusion_gpg_keys(target, "45")
+
+            for repository in ("free", "nonfree"):
+                source = key_dir / f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-2020"
+                alias = key_dir / f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-45"
+                self.assertEqual(alias.read_bytes(), source.read_bytes())
+
+    def test_missing_rpmfusion_signing_key_fails_without_weakening_verification(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(RuntimeError, "RPM Fusion GPG key is missing"):
+                installer.ensure_fedora_rpmfusion_gpg_keys(Path(temp_dir), "45")
+
     def test_fedora_h264_install_failure_warns_without_aborting(self):
         target = Path("/target")
         output = io.StringIO()
@@ -528,7 +549,10 @@ class AdditiveInstallTests(unittest.TestCase):
 
     def test_fedora_bootstrap_installs_rpmfusion_repositories(self):
         distro = next(item for item in installer.DISTROS.values() if item["type"] == "fedora")
-        packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
+        packages = [
+            "https://example.test/rpmfusion-free-release-45.noarch.rpm",
+            "https://example.test/rpmfusion-nonfree-release-45.noarch.rpm",
+        ]
         arch = {
             "efi_suffix": "x64",
             "family": "amd64",
@@ -546,6 +570,7 @@ class AdditiveInstallTests(unittest.TestCase):
                 stack.enter_context(patch.object(installer, "chroot_env", return_value=nullcontext()))
                 run = stack.enter_context(patch.object(installer, "run"))
                 install_repos = stack.enter_context(patch.object(installer, "install_fedora_rpmfusion_repositories"))
+                ensure_keys = stack.enter_context(patch.object(installer, "ensure_fedora_rpmfusion_gpg_keys"))
                 for helper in (
                     "install_fedora_starship",
                     "configure_fedora_dnf",
@@ -577,6 +602,7 @@ class AdditiveInstallTests(unittest.TestCase):
                 )
 
         install_repos.assert_called_once_with(target_root, "x86_64", packages)
+        ensure_keys.assert_called_once_with(target_root, "45")
         base_dnf_command = next(call.args[0] for call in run.call_args_list if call.args[0][0] == "dnf")
         for package in packages:
             self.assertNotIn(package, base_dnf_command)
