@@ -2695,6 +2695,24 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         chroot_run(target, ["/usr/local/sbin/akms-mok-sign", "all"])
 
 
+def configure_alpine_openrc_services(target: Path, distro: DistroConfig, username: str):
+    chroot_run(target, ["rc-update", "add", "networking", "boot"])
+
+    keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
+    if not keymap.is_file():
+        raise FileNotFoundError(f"Alpine US console keymap is missing: {keymap}")
+    loadkmap_conf = target / "etc" / "conf.d" / "loadkmap"
+    loadkmap_conf.parent.mkdir(parents=True, exist_ok=True)
+    loadkmap_conf.write_text('KEYMAP="/usr/share/bkeymaps/us/us.bmap.gz"\n')
+    chroot_run(target, ["rc-update", "add", "loadkmap", "boot"])
+
+    chroot_run(target, ["rc-update", "add", "udev", "boot"], check=False)
+    chroot_run(target, ["rc-update", "add", "udev-trigger", "boot"], check=False)
+    if distro["id"] == "alpine_sway":
+        chroot_run(target, ["usermod", "-aG", "seat", username], check=False)
+        chroot_run(target, ["rc-update", "add", "seatd", "default"])
+
+
 def configure_post_chroot(
     target: Path,
     p_btrfs: str,
@@ -2775,15 +2793,6 @@ def configure_post_chroot(
             network_interfaces = target / "etc" / "network" / "interfaces"
             network_interfaces.parent.mkdir(parents=True, exist_ok=True)
             network_interfaces.write_text("auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n")
-            chroot_run(target, ["rc-update", "add", "networking", "boot"])
-            chroot_run(target, ["setup-keymap", "us", "us"], check=False)
-            keymaps_conf = target / "etc" / "conf.d" / "keymaps"
-            keymaps_conf.parent.mkdir(parents=True, exist_ok=True)
-            keymaps_conf.write_text('keymap="us"\n')
-            chroot_run(target, ["rc-update", "add", "keymaps", "boot"], check=False)
-            chroot_run(target, ["rc-update", "add", "udev", "boot"], check=False)
-            chroot_run(target, ["rc-update", "add", "udev-trigger", "boot"], check=False)
-            chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
             chroot_run(target, ["groupadd", "-f", "-g", gid, uname])
             chroot_run(target, ["groupadd", "-f", "libvirt"], check=False)
             chroot_run(target, ["groupadd", "-f", "kvm"], check=False)
@@ -2805,6 +2814,7 @@ def configure_post_chroot(
             )
             configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
+            configure_alpine_openrc_services(target, distro, uname)
             sudoers_dropin = target / "etc" / "sudoers.d" / "10-wheel"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
             sudoers_dropin.write_text("%wheel ALL=(ALL:ALL) ALL\n")
@@ -2873,10 +2883,6 @@ def configure_post_chroot(
                     chroot_run(target, ["rc-update", "add", "elogind", "default"])
                 chroot_run(target, ["rc-update", "add", distro["dm"], "default"], check=False)
                 chroot_run(target, ["rc-update", "add", "libvirtd", "default"], check=False)
-            if did == "alpine_sway":
-                chroot_run(target, ["usermod", "-aG", "seat", uname], check=False)
-                chroot_run(target, ["rc-update", "add", "seatd", "default"], check=False)
-
         configure_rootless_podman_subids(target, uname)
         configure_zram(target, dtype)
         configure_chrony(target, dtype)
@@ -3382,6 +3388,7 @@ def _bootstrap_distro(
                     "distrobox",
                     "fuse-overlayfs",
                     "kbd",
+                    "kbd-bkeymaps",
                     "eudev",
                     "libinput",
                     "xf86-input-libinput",

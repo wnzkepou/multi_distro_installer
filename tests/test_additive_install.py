@@ -68,6 +68,42 @@ class AdditiveInstallTests(unittest.TestCase):
 
         self.assertEqual(available, ["mesa-vulkan-ati"])
 
+    def test_alpine_openrc_setup_uses_noninteractive_loadkmap_service(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
+            keymap.parent.mkdir(parents=True)
+            keymap.touch()
+
+            with patch.object(installer, "chroot_run") as chroot_run:
+                installer.configure_alpine_openrc_services(target, installer.DISTROS["5"], "dev")
+
+            self.assertEqual(
+                (target / "etc" / "conf.d" / "loadkmap").read_text(),
+                'KEYMAP="/usr/share/bkeymaps/us/us.bmap.gz"\n',
+            )
+            commands = [call.args[1] for call in chroot_run.call_args_list]
+            self.assertIn(["rc-update", "add", "loadkmap", "boot"], commands)
+            self.assertFalse(any("setup-keymap" in command or "keymaps" in command for command in commands))
+            self.assertFalse(any(command[:3] == ["rc-update", "add", "seatd"] for command in commands))
+
+    def test_alpine_sway_installs_and_enables_seatd_openrc_service(self):
+        distro = installer.DISTROS["6"]
+        self.assertIn("seatd-openrc", distro["initial_packages"])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
+            keymap.parent.mkdir(parents=True)
+            keymap.touch()
+
+            with patch.object(installer, "chroot_run") as chroot_run:
+                installer.configure_alpine_openrc_services(target, distro, "dev")
+
+        commands = [call.args[1] for call in chroot_run.call_args_list]
+        self.assertIn(["rc-update", "add", "seatd", "default"], commands)
+        self.assertIn(["usermod", "-aG", "seat", "dev"], commands)
+
     def test_cli_exposes_add_to_existing_mode(self):
         self.assertTrue(installer.parse_args(["--add-to-existing"]).add_to_existing)
 
