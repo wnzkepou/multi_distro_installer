@@ -720,6 +720,26 @@ class AdditiveInstallTests(unittest.TestCase):
 
         self.assertEqual(partitions, ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
 
+    def test_maintenance_accepts_the_selected_whole_disk(self):
+        with (
+            patch.object(
+                multiboot_maint.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["blkid"], 0, "", ""),
+            ),
+            patch("builtins.input", return_value="/dev/nvme1n1"),
+            patch.object(multiboot_maint.subprocess, "check_output", return_value=""),
+            patch.object(
+                installer,
+                "existing_fedora_partitions",
+                return_value=("/dev/nvme1n1p1", "/dev/nvme1n1p2", "/dev/nvme1n1p3", {}),
+            ) as detect_partitions,
+        ):
+            partitions = multiboot_maint.find_partitions()
+
+        detect_partitions.assert_called_once_with("/dev/nvme1n1")
+        self.assertEqual(partitions, ("/dev/nvme1n1p1", "/dev/nvme1n1p2", "/dev/nvme1n1p3"))
+
     def test_existing_fedora_verification_recognizes_stock_and_pool_layouts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             top = Path(temp_dir)

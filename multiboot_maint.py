@@ -56,19 +56,18 @@ def find_partitions():
     p_btrfs = by_label("MULTIBOOT_POOL")
     if not p_btrfs:
         p_btrfs = input(
-            "Could not auto-detect MULTIBOOT_POOL. Enter the Fedora Btrfs partition "
-            "(e.g., /dev/nvme0n1p3): "
+            "Could not auto-detect MULTIBOOT_POOL. Enter the Fedora Btrfs partition or its disk "
+            "(e.g., /dev/nvme0n1p3 or /dev/nvme0n1): "
         ).strip()
     if not p_btrfs:
-        sys.exit("Error: A Btrfs partition is required.")
+        sys.exit("Error: A Btrfs partition or disk is required.")
 
     parent = subprocess.check_output(["lsblk", "-no", "PKNAME", p_btrfs], text=True).strip()
-    if not parent:
-        sys.exit(f"Error: Could not determine the parent disk for {p_btrfs}.")
-    p_efi, p_boot, detected_btrfs, _ = installer.existing_fedora_partitions(f"/dev/{parent}")
-    if os.path.realpath(detected_btrfs) != os.path.realpath(p_btrfs):
+    disk = f"/dev/{parent}" if parent else p_btrfs
+    p_efi, p_boot, detected_btrfs, _ = installer.existing_fedora_partitions(disk)
+    if parent and os.path.realpath(detected_btrfs) != os.path.realpath(p_btrfs):
         sys.exit(f"Error: {p_btrfs} does not match the detected Fedora Btrfs partition.")
-    return p_efi, p_boot, p_btrfs
+    return p_efi, p_boot, p_btrfs if parent else detected_btrfs
 
 
 def mount_pool(p_btrfs: str):
