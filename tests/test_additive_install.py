@@ -449,6 +449,32 @@ class AdditiveInstallTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "RPM Fusion GPG key is missing"):
                 installer.ensure_fedora_rpmfusion_gpg_keys(Path(temp_dir), "45")
 
+    def test_rpmfusion_appstream_install_uses_host_visible_installroot_keys(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            key_dir = target / "usr" / "share" / "pki" / "rpm-gpg"
+            key_dir.mkdir(parents=True)
+            key_paths = [
+                key_dir / f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-45"
+                for repository in ("free", "nonfree")
+            ]
+            for key_path in key_paths:
+                key_path.write_text("RPM Fusion public key\n")
+
+            with patch.object(installer, "run") as run:
+                installer.install_rpmfusion_appstream_data(target, "x86_64", "45", ["--setopt=cachedir=/cache"])
+
+        command = run.call_args.args[0]
+        self.assertIn(f"--setopt=rpmfusion-free.gpgkey={key_paths[0].resolve().as_uri()}", command)
+        self.assertIn(f"--setopt=rpmfusion-nonfree.gpgkey={key_paths[1].resolve().as_uri()}", command)
+        self.assertEqual(command[0:3], ["dnf", "-y", f"--installroot={target}"])
+        self.assertIn("rpmfusion-free-appstream-data", command)
+
+    def test_rpmfusion_appstream_install_fails_if_key_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(FileNotFoundError, "RPM Fusion GPG key is missing"):
+                installer.install_rpmfusion_appstream_data(Path(temp_dir), "x86_64", "45", [])
+
     def test_fedora_h264_install_failure_warns_without_aborting(self):
         target = Path("/target")
         output = io.StringIO()

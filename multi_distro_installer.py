@@ -285,13 +285,28 @@ def install_fedora_starship(target: Path, fedora_arch: str):
             temporary_path.unlink(missing_ok=True)
 
 
-def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, cache_arg: list[str]):
+def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, release: str, cache_arg: list[str]):
+    key_args = []
+    for repository in ("free", "nonfree"):
+        key_path = (
+            target
+            / "usr"
+            / "share"
+            / "pki"
+            / "rpm-gpg"
+            / f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-{release}"
+        )
+        if not key_path.is_file():
+            raise FileNotFoundError(f"RPM Fusion GPG key is missing from the Fedora installroot: {key_path}")
+        key_args.append(f"--setopt=rpmfusion-{repository}.gpgkey={key_path.resolve().as_uri()}")
+
     run(
         [
             "dnf",
             "-y",
             f"--installroot={target}",
             f"--forcearch={fedora_arch}",
+            *key_args,
             "install",
             *RPMFUSION_APPSTREAM_PACKAGES,
             *cache_arg,
@@ -3239,7 +3254,7 @@ def _bootstrap_distro(
             install_fedora_starship(target, arch["fedora_arch"])
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
-            install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
+            install_rpmfusion_appstream_data(target, arch["fedora_arch"], rpmfusion_release, cache_arg)
             enable_fedora_firefox_h264(target)
             if font_rpm_cache_path is not None:
                 install_fedora_microsoft_fonts(target, font_rpm_cache_path)
