@@ -741,6 +741,56 @@ class AdditiveInstallTests(unittest.TestCase):
         detect_partitions.assert_called_once_with("/dev/nvme1n1")
         self.assertEqual(partitions, ("/dev/nvme1n1p1", "/dev/nvme1n1p2", "/dev/nvme1n1p3"))
 
+    def test_refind_sync_copies_only_latest_non_rescue_fedora_kernel_pair(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            efi_mount = root / "efi"
+            boot_mount = root / "boot"
+            boot_mount.mkdir()
+            for name in (
+                "vmlinuz-6.12.2",
+                "initramfs-6.12.2.img",
+                "vmlinuz-6.11.8",
+                "initramfs-6.11.8.img",
+                "vmlinuz-0-rescue-machineid",
+                "initramfs-0-rescue-machineid.img",
+            ):
+                (boot_mount / name).write_bytes(name.encode())
+
+            fedora_efi = efi_mount / "EFI" / "refind" / "fedora"
+            fedora_efi.mkdir(parents=True)
+            for name in (
+                "vmlinuz-6.11.8",
+                "initramfs-6.11.8.img",
+                "initramfs-0-rescue-old.img",
+            ):
+                (fedora_efi / name).write_bytes(b"old")
+
+            with (
+                patch.object(multiboot_maint, "EFI_MNT", efi_mount),
+                patch.object(multiboot_maint, "BOOT_MNT", boot_mount),
+                patch.object(multiboot_maint, "list_installed_os_folders", return_value=["fedora_gnome"]),
+                patch.object(multiboot_maint, "build_existing_android_refind_stanza", return_value=""),
+                patch.object(multiboot_maint.subprocess, "check_output", return_value="test-uuid\n"),
+                patch.object(multiboot_maint, "run"),
+            ):
+                multiboot_maint.sync_refind_kernels(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    windows_devices=[],
+                    external_refind=[],
+                )
+
+            self.assertEqual(
+                {path.name for path in fedora_efi.iterdir()},
+                {"vmlinuz-6.12.2", "initramfs-6.12.2.img"},
+            )
+            refind_conf = (efi_mount / "EFI" / "refind" / "refind.conf").read_text()
+            self.assertIn("/EFI/refind/fedora/vmlinuz-6.12.2", refind_conf)
+            self.assertIn("/EFI/refind/fedora/initramfs-6.12.2.img", refind_conf)
+            self.assertNotIn("rescue", refind_conf)
+
     def test_existing_fedora_verification_recognizes_stock_and_pool_layouts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             top = Path(temp_dir)
