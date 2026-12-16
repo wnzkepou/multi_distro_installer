@@ -298,7 +298,22 @@ def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, release: st
         )
         if not key_path.is_file():
             raise FileNotFoundError(f"RPM Fusion GPG key is missing from the Fedora installroot: {key_path}")
-        key_args.append(f"--setopt=rpmfusion-{repository}.gpgkey={key_path.resolve().as_uri()}")
+        repo_prefix = f"rpmfusion-{repository}"
+        repo_ids = set()
+        for repo_dir in (target / "etc" / "yum.repos.d", target / "usr" / "share" / "dnf5" / "repos.d"):
+            if not repo_dir.is_dir():
+                continue
+            for repo_file in repo_dir.glob("*.repo"):
+                for line in repo_file.read_text(encoding="utf-8").splitlines():
+                    section = line.strip()
+                    if section.startswith("[") and section.endswith("]"):
+                        repo_id = section[1:-1]
+                        if repo_id == repo_prefix or repo_id.startswith(f"{repo_prefix}-"):
+                            repo_ids.add(repo_id)
+        if not repo_ids:
+            raise RuntimeError(f"No RPM Fusion {repository} repository sections found in the Fedora installroot.")
+        key_uri = key_path.resolve().as_uri()
+        key_args.extend(f"--setopt={repo_id}.gpgkey={key_uri}" for repo_id in sorted(repo_ids))
 
     run(
         [

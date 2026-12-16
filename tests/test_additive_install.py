@@ -454,6 +454,18 @@ class AdditiveInstallTests(unittest.TestCase):
             target = Path(temp_dir)
             key_dir = target / "usr" / "share" / "pki" / "rpm-gpg"
             key_dir.mkdir(parents=True)
+            repo_dir = target / "etc" / "yum.repos.d"
+            repo_dir.mkdir(parents=True)
+            (repo_dir / "rpmfusion.repo").write_text(
+                "[rpmfusion-free]\nenabled=1\n"
+                "[rpmfusion-free-updates]\nenabled=1\n"
+                "[rpmfusion-nonfree]\nenabled=1\n"
+                "[rpmfusion-nonfree-updates]\nenabled=1\n"
+                "[unrelated-repo]\nenabled=1\n"
+            )
+            dnf5_repo_dir = target / "usr" / "share" / "dnf5" / "repos.d"
+            dnf5_repo_dir.mkdir(parents=True)
+            (dnf5_repo_dir / "rpmfusion.repo").write_text("[rpmfusion-free-updates-testing]\nenabled=1\n")
             key_paths = [
                 key_dir / f"RPM-GPG-KEY-rpmfusion-{repository}-fedora-45"
                 for repository in ("free", "nonfree")
@@ -466,7 +478,11 @@ class AdditiveInstallTests(unittest.TestCase):
 
         command = run.call_args.args[0]
         self.assertIn(f"--setopt=rpmfusion-free.gpgkey={key_paths[0].resolve().as_uri()}", command)
+        self.assertIn(f"--setopt=rpmfusion-free-updates.gpgkey={key_paths[0].resolve().as_uri()}", command)
+        self.assertIn(f"--setopt=rpmfusion-free-updates-testing.gpgkey={key_paths[0].resolve().as_uri()}", command)
         self.assertIn(f"--setopt=rpmfusion-nonfree.gpgkey={key_paths[1].resolve().as_uri()}", command)
+        self.assertIn(f"--setopt=rpmfusion-nonfree-updates.gpgkey={key_paths[1].resolve().as_uri()}", command)
+        self.assertFalse(any("unrelated-repo" in argument for argument in command))
         self.assertEqual(command[0:3], ["dnf", "-y", f"--installroot={target}"])
         self.assertIn("rpmfusion-free-appstream-data", command)
 
