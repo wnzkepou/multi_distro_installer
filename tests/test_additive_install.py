@@ -1,9 +1,11 @@
+import io
 import json
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import multi_distro_installer as installer
 import multiboot_maint
@@ -162,7 +164,7 @@ class AdditiveInstallTests(unittest.TestCase):
 
         run.assert_not_called()
 
-    def test_add_mode_refuses_to_reuse_an_existing_system_folder(self):
+    def test_add_mode_refuses_an_existing_folder_without_installer_subvolumes(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             top = Path(temp_dir) / "btrfs_top"
             (top / "debian_gnome").mkdir(parents=True)
@@ -171,7 +173,7 @@ class AdditiveInstallTests(unittest.TestCase):
                 patch.object(installer, "verify_existing_fedora"),
                 patch.object(installer.os.path, "ismount", return_value=True),
                 patch.object(installer, "run") as run,
-                self.assertRaisesRegex(SystemExit, "Selected system folders already exist"),
+                self.assertRaisesRegex(SystemExit, "no recognizable installer subvolumes"),
             ):
                 installer.create_btrfs_subvolumes(
                     "/dev/nvme0n1p3",
@@ -180,6 +182,147 @@ class AdditiveInstallTests(unittest.TestCase):
                 )
 
         self.assertFalse(any(call.args[0][:3] == ["btrfs", "subvolume", "create"] for call in run.call_args_list))
+
+    def test_add_mode_resumes_an_incomplete_installer_subvolume_tree(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir) / "btrfs_top"
+            root_subvolume = top / "debian_gnome" / "@"
+            root_subvolume.mkdir(parents=True)
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "verify_existing_fedora"),
+                patch.object(
+                    installer.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+                ),
+                patch.object(installer.os.path, "ismount", return_value=True),
+                patch.object(installer, "run") as run,
+            ):
+                installer.create_btrfs_subvolumes(
+                    "/dev/nvme0n1p3",
+                    [installer.DISTROS["3"]],
+                    additive=True,
+                )
+
+        created_subvolumes = [
+            call.args[0][3]
+            for call in run.call_args_list
+            if call.args[0][:3] == ["btrfs", "subvolume", "create"]
+        ]
+        self.assertNotIn(str(root_subvolume), created_subvolumes)
+        self.assertIn(str(root_subvolume.parent / "@home"), created_subvolumes)
+
+    def test_add_mode_refuses_to_overwrite_a_recognizable_installation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            root_subvolume = top / "debian_gnome" / "@"
+            (root_subvolume / "etc").mkdir(parents=True)
+            (root_subvolume / "etc" / "debian_version").touch()
+            with (
+                patch.object(
+                    installer.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+                ),
+                self.assertRaisesRegex(SystemExit, "already installed"),
+            ):
+                installer.validate_resumable_install_targets(top, [installer.DISTROS["3"]])
+
+    def test_rpmfusion_release_rpms_are_installed_without_enabling_conflicting_repos(self):
+        packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
+        with patch.object(installer, "run") as run:
+            installer.install_fedora_rpmfusion_repositories(Path("/target"), "x86_64", packages)
+
+        run.assert_called_once_with(
+            [
+                "dnf",
+                "-y",
+                "--use-host-config",
+                "--installroot=/target",
+                "--forcearch=x86_64",
+                "--disablerepo=*",
+                "install",
+                *packages,
+            ]
+        )
+
+    def test_fedora_starship_binary_is_verified_and_installed_atomically(self):
+        archive_buffer = io.BytesIO()
+        with tarfile.open(fileobj=archive_buffer, mode="w:gz") as archive:
+            content = b"starship binary"
+            member = tarfile.TarInfo("starship")
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_dir = Path(temp_dir) / "cache"
+            target = Path(temp_dir) / "target"
+
+            def cache_release(_url, destination, _sha256):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(archive_buffer.getvalue())
+
+            with (
+                patch.object(installer, "CACHE_DIR", cache_dir),
+                patch.object(installer, "download_verified_file", side_effect=cache_release) as download,
+            ):
+                installer.install_fedora_starship(target, "x86_64")
+
+            starship = target / "usr" / "local" / "bin" / "starship"
+            self.assertEqual(starship.read_bytes(), b"starship binary")
+            self.assertTrue(starship.stat().st_mode & 0o111)
+            download.assert_called_once_with(
+                installer.STARSHIP_X86_64_URL,
+                cache_dir / f"starship-v{installer.STARSHIP_VERSION}-x86_64-unknown-linux-gnu.tar.gz",
+                installer.STARSHIP_X86_64_SHA256,
+            )
+
+    def test_fedora_starship_is_optional_on_unsupported_architectures(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(installer, "download_verified_file") as download:
+                installer.install_fedora_starship(Path(temp_dir), "aarch64")
+
+        download.assert_not_called()
+
+    def test_failed_bootstrap_cleans_stale_and_partial_mounts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "debian_gnome"
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "unmount_target_mounts") as cleanup,
+                patch.object(installer, "_bootstrap_distro", side_effect=RuntimeError("bootstrap failed")),
+                self.assertRaisesRegex(RuntimeError, "bootstrap failed"),
+            ):
+                installer.bootstrap_distro(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    installer.DISTROS["3"],
+                    {},
+                    {},
+                    installer.FONT_POLICY_ALTERNATIVES,
+                    False,
+                    False,
+                )
+
+        self.assertEqual(cleanup.call_args_list, [call(target), call(target)])
+
+    def test_stale_target_mounts_are_recursively_unmounted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "debian_gnome"
+            target.mkdir()
+            with (
+                patch.object(
+                    installer,
+                    "mounted_targets_under",
+                    side_effect=[[target / "dev"], []],
+                ),
+                patch.object(installer, "run") as run,
+            ):
+                installer.unmount_target_mounts(target)
+
+        run.assert_called_once_with(["umount", "-R", str(target)])
 
     def test_add_mode_never_wipes_or_recreates_partitions(self):
         config = {

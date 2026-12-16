@@ -10,6 +10,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -49,6 +50,12 @@ REFIND_ZIP_URL = (
 MSTTCORE_FONTS_RPM_NAME = "msttcore-fonts-installer-2.6-1.noarch.rpm"
 MSTTCORE_FONTS_RPM_URL = f"https://downloads.sourceforge.net/project/mscorefonts2/rpms/{MSTTCORE_FONTS_RPM_NAME}"
 MSTTCORE_FONTS_RPM_SHA256 = "55d7f3a86533225634ff3ea2384b4356d9665a29cc7eeacff16602a1714afbb4"
+STARSHIP_VERSION = "1.28.0"
+STARSHIP_X86_64_URL = (
+    f"https://github.com/starship/starship/releases/download/v{STARSHIP_VERSION}/"
+    "starship-x86_64-unknown-linux-gnu.tar.gz"
+)
+STARSHIP_X86_64_SHA256 = "354eb37cf2e7ccbaead900d07e7b2f20e3e981ad0b2e6ea1390572fc5cb1d136"
 FONT_POLICY_MICROSOFT = "microsoft"
 FONT_POLICY_ALTERNATIVES = "alternatives"
 FEDORA_AMD_GPU_PACKAGES = (
@@ -200,6 +207,53 @@ def get_rpmfusion_release_packages() -> list[str]:
         f"https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-{release}.noarch.rpm",
         f"https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-{release}.noarch.rpm",
     ]
+
+
+def install_fedora_rpmfusion_repositories(target: Path, fedora_arch: str, package_urls: list[str]):
+    if not package_urls:
+        return
+    run(
+        [
+            "dnf",
+            "-y",
+            "--use-host-config",
+            f"--installroot={target}",
+            f"--forcearch={fedora_arch}",
+            "--disablerepo=*",
+            "install",
+            *package_urls,
+        ]
+    )
+
+
+def install_fedora_starship(target: Path, fedora_arch: str):
+    if fedora_arch != "x86_64":
+        print(f"[WARN] Skipping optional Starship installation; no pinned Fedora binary for {fedora_arch}.")
+        return
+
+    archive_path = CACHE_DIR / f"starship-v{STARSHIP_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+    download_verified_file(STARSHIP_X86_64_URL, archive_path, STARSHIP_X86_64_SHA256)
+    with tarfile.open(archive_path, "r:gz") as archive:
+        try:
+            member = archive.getmember("starship")
+        except KeyError as exc:
+            raise RuntimeError(f"Starship release archive does not contain its executable: {archive_path}") from exc
+        if not member.isfile():
+            raise RuntimeError(f"Starship release archive does not contain its executable: {archive_path}")
+        binary = archive.extractfile(member)
+        if binary is None:
+            raise RuntimeError(f"Unable to read Starship executable from release archive: {archive_path}")
+        destination = target / "usr" / "local" / "bin" / "starship"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary_name = tempfile.mkstemp(prefix=".starship.", dir=destination.parent)
+        temporary_path = Path(temporary_name)
+        try:
+            with os.fdopen(fd, "wb") as temporary_file, binary:
+                shutil.copyfileobj(binary, temporary_file)
+            temporary_path.chmod(0o755)
+            temporary_path.replace(destination)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
 
 def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, cache_arg: list[str]):
@@ -976,16 +1030,7 @@ def validate_existing_fedora_pool(p_btrfs: str, selected_distros: list[DistroCon
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
     try:
         verify_existing_fedora(top_mnt)
-        existing_targets = [
-            distro["id"]
-            for distro in selected_distros
-            if (top_mnt / distro["id"]).exists() or (top_mnt / distro["id"]).is_symlink()
-        ]
-        if existing_targets:
-            sys.exit(
-                "Error: Selected system folders already exist in the Btrfs pool: "
-                f"{', '.join(existing_targets)}. Use the maintenance reinstall action instead."
-            )
+        validate_resumable_install_targets(top_mnt, selected_distros)
 
         shared_dir = top_mnt / "shared"
         if shared_dir.is_symlink():
@@ -1232,14 +1277,63 @@ def ensure_shared_subvolumes(top_mnt: Path):
                 run(["chattr", "+C", str(sv_path)])
 
 
+def os_subvolume_names(distro: DistroConfig) -> list[str]:
+    subvolumes = ["@", "@home", "@snapshots", "@var_log", "@var_cache", "@var_tmp"]
+    dm_config = get_dm_subvolume_config(distro)
+    if dm_config:
+        subvolumes.append(dm_config[0])
+    return subvolumes
+
+
+def validate_resumable_install_targets(top_mnt: Path, selected_distros: list[DistroConfig]):
+    release_markers = {
+        "fedora": ("etc/fedora-release",),
+        "debian": ("etc/debian_version",),
+        "alpine": ("etc/alpine-release",),
+    }
+    for distro in selected_distros:
+        os_dir = top_mnt / distro["id"]
+        if not os_dir.exists() and not os_dir.is_symlink():
+            continue
+        if os_dir.is_symlink() or not os_dir.is_dir():
+            sys.exit(f"Error: Refusing to resume an unsafe existing system path: {os_dir}.")
+
+        existing_subvolumes = []
+        for name in os_subvolume_names(distro):
+            subvolume = os_dir / name
+            if subvolume.is_symlink():
+                sys.exit(f"Error: Refusing to resume a symlink at {subvolume}.")
+            if not subvolume.exists():
+                continue
+            check = subprocess.run(
+                ["btrfs", "subvolume", "show", str(subvolume)],
+                capture_output=True,
+                text=True,
+            )
+            if check.returncode != 0:
+                sys.exit(f"Error: Existing path {subvolume} is not an installer Btrfs subvolume; leaving it untouched.")
+            existing_subvolumes.append(subvolume)
+
+        if not existing_subvolumes:
+            sys.exit(
+                f"Error: Existing system folder {os_dir} has no recognizable installer subvolumes; "
+                "leaving it untouched."
+            )
+
+        root_subvolume = os_dir / "@"
+        for marker in release_markers[distro["type"]]:
+            if (root_subvolume / marker).is_file():
+                sys.exit(
+                    f"Error: {distro['name']} is already installed in {root_subvolume}. "
+                    "Use the maintenance reinstall action to replace it."
+                )
+        print(f"[RESUME] Reusing incomplete {distro['name']} subvolumes in {os_dir}.")
+
+
 def create_single_os_subvolumes(top_mnt: Path, distro: DistroConfig):
     os_dir = top_mnt / distro["id"]
     os_dir.mkdir(parents=True, exist_ok=True)
-    distro_subvols = ["@", "@home", "@snapshots", "@var_log", "@var_cache", "@var_tmp"]
-    dm_config = get_dm_subvolume_config(distro)
-    if dm_config:
-        distro_subvols.append(dm_config[0])
-    for sv in distro_subvols:
+    for sv in os_subvolume_names(distro):
         sv_path = os_dir / sv
         if not sv_path.exists():
             run(["btrfs", "subvolume", "create", str(sv_path)])
@@ -1277,20 +1371,11 @@ def create_btrfs_subvolumes(
     top_mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
     try:
-        if grow_filesystem:
-            run(["btrfs", "filesystem", "resize", "max", str(top_mnt)])
         if additive:
             verify_existing_fedora(top_mnt)
-            existing_targets = [
-                distro["id"]
-                for distro in selected_distros
-                if (top_mnt / distro["id"]).exists() or (top_mnt / distro["id"]).is_symlink()
-            ]
-            if existing_targets:
-                sys.exit(
-                    "Error: Selected system folders already exist in the Btrfs pool: "
-                    f"{', '.join(existing_targets)}. Use the maintenance reinstall action instead."
-                )
+            validate_resumable_install_targets(top_mnt, selected_distros)
+        if grow_filesystem:
+            run(["btrfs", "filesystem", "resize", "max", str(top_mnt)])
         ensure_shared_subvolumes(top_mnt)
         for d in selected_distros:
             if d["type"] != "android":
@@ -2790,7 +2875,33 @@ def replace_debian_firefox_esr(target: Path):
     )
 
 
-def bootstrap_distro(
+def mounted_targets_under(target_root: Path) -> list[Path]:
+    root = target_root.resolve()
+    mounted_targets = []
+    with Path("/proc/self/mounts").open() as mounts_file:
+        for line in mounts_file:
+            fields = line.split()
+            if len(fields) < 2:
+                continue
+            mountpoint = Path(fields[1]).resolve()
+            if mountpoint == root or root in mountpoint.parents:
+                mounted_targets.append(mountpoint)
+    return mounted_targets
+
+
+def unmount_target_mounts(target_root: Path):
+    if target_root.is_symlink():
+        raise RuntimeError(f"Refusing to clean mounts under symlinked target path {target_root}.")
+    if not mounted_targets_under(target_root):
+        return
+    print(f"[CLEANUP] Unmounting stale target mounts under {target_root}.")
+    run(["umount", "-R", str(target_root)])
+    remaining = mounted_targets_under(target_root)
+    if remaining:
+        raise RuntimeError(f"Target mounts remain after cleanup under {target_root}: {remaining}")
+
+
+def _bootstrap_distro(
     p_efi: str,
     p_boot: str,
     p_btrfs: str,
@@ -2889,7 +3000,6 @@ def bootstrap_distro(
                 "git",
                 "etckeeper",
                 "curl",
-                "starship",
                 "util-linux-user",
                 "chrony",
                 "bash-completion",
@@ -2903,12 +3013,13 @@ def bootstrap_distro(
                 *distro.get("software_center_packages", []),
             ]
             + distro.get("initial_packages", [])
-            + rpmfusion_release_packages
             + cache_arg
         )
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
             configure_fedora_dnf(target)
+            install_rpmfusion_repositories(target, arch["fedora_arch"], rpmfusion_release_packages)
+            install_fedora_starship(target, arch["fedora_arch"])
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], cache_arg)
@@ -3153,6 +3264,35 @@ def bootstrap_distro(
         "kernel": kernel_file,
         "initrd": initrd_file,
     }
+
+
+def bootstrap_distro(
+    p_efi: str,
+    p_boot: str,
+    p_btrfs: str,
+    distro: DistroConfig,
+    user_cfg: dict,
+    mok: dict[str, Path],
+    font_policy: str,
+    install_rocm: bool,
+    install_rocm_dev: bool,
+) -> dict:
+    target = MOUNT_ROOT / distro["id"]
+    unmount_target_mounts(target)
+    try:
+        return _bootstrap_distro(
+            p_efi,
+            p_boot,
+            p_btrfs,
+            distro,
+            user_cfg,
+            mok,
+            font_policy,
+            install_rocm,
+            install_rocm_dev,
+        )
+    finally:
+        unmount_target_mounts(target)
 
 
 def copy_efi_file(source: Path, destination: Path):
