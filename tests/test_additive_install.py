@@ -13,7 +13,9 @@ class AdditiveInstallTests(unittest.TestCase):
     def test_cli_exposes_add_to_existing_mode(self):
         self.assertTrue(installer.parse_args(["--add-to-existing"]).add_to_existing)
 
-    def _lsblk_result(self, *, installer_labels: bool = False) -> subprocess.CompletedProcess:
+    def _lsblk_result(
+        self, *, installer_labels: bool = False, flat: bool = False
+    ) -> subprocess.CompletedProcess:
         efi_label = "EFI" if installer_labels else None
         boot_label = "FEDORA_BOOT" if installer_labels else "boot"
         btrfs_label = "MULTIBOOT_POOL" if installer_labels else "fedora"
@@ -55,6 +57,12 @@ class AdditiveInstallTests(unittest.TestCase):
                 }
             ]
         }
+        if flat:
+            device = payload["blockdevices"][0]
+            partitions = device.pop("children")
+            for partition in partitions:
+                partition["pkname"] = "/dev/nvme0n1"
+            payload["blockdevices"].extend(partitions)
         return subprocess.CompletedProcess(["lsblk"], 0, json.dumps(payload), "")
 
     def test_detects_standard_fedora_partitions_by_type_and_filesystem(self):
@@ -74,6 +82,19 @@ class AdditiveInstallTests(unittest.TestCase):
                 installer.subprocess,
                 "run",
                 return_value=self._lsblk_result(installer_labels=True),
+            ),
+        ):
+            efi, boot, btrfs, _ = installer.existing_fedora_partitions("/dev/nvme0n1")
+
+        self.assertEqual((efi, boot, btrfs), ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+
+    def test_detects_flat_lsblk_json_output(self):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(
+                installer.subprocess,
+                "run",
+                return_value=self._lsblk_result(flat=True),
             ),
         ):
             efi, boot, btrfs, _ = installer.existing_fedora_partitions("/dev/nvme0n1")

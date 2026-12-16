@@ -822,7 +822,7 @@ def existing_fedora_partitions(disk: str) -> tuple[str, str, str, dict]:
             "--bytes",
             "--paths",
             "--output",
-            "PATH,TYPE,PTTYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTN,SIZE,MOUNTPOINTS",
+            "PATH,TYPE,PKNAME,PTTYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTN,SIZE,MOUNTPOINTS",
             disk,
         ],
         capture_output=True,
@@ -830,12 +830,41 @@ def existing_fedora_partitions(disk: str) -> tuple[str, str, str, dict]:
         check=True,
     )
     devices = json.loads(result.stdout).get("blockdevices", [])
-    if len(devices) != 1 or devices[0].get("type") != "disk":
+    entries: list[dict] = []
+
+    def collect_entries(device: dict) -> None:
+        entries.append(device)
+        for child in device.get("children") or []:
+            collect_entries(child)
+
+    for entry in devices:
+        collect_entries(entry)
+
+    disk_path = os.path.realpath(disk)
+    matching_disks = [
+        entry
+        for entry in entries
+        if entry.get("type") == "disk" and os.path.realpath(str(entry.get("path", ""))) == disk_path
+    ]
+    if len(matching_disks) != 1:
         sys.exit(f"Error: Could not inspect a single disk at {disk}.")
-    device = devices[0]
+    device = matching_disks[0]
     if str(device.get("pttype") or "").lower() != "gpt":
         sys.exit(f"Error: {disk} must use a GPT partition table for additive installation.")
-    partitions = [part for part in device.get("children") or [] if part.get("type") == "part"]
+    partitions = [
+        entry
+        for entry in entries
+        if entry.get("type") == "part"
+        and (
+            os.path.realpath(
+                str(entry.get("pkname", ""))
+                if str(entry.get("pkname", "")).startswith("/dev/")
+                else f"/dev/{entry.get('pkname')}"
+            )
+            == disk_path
+            or entry in (device.get("children") or [])
+        )
+    ]
     btrfs_parts = [part for part in partitions if str(part.get("fstype", "")).lower() == "btrfs"]
     if len(btrfs_parts) != 1:
         sys.exit(f"Error: Expected exactly one Btrfs partition on {disk}; found {len(btrfs_parts)}.")
