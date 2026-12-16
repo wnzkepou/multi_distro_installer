@@ -3162,6 +3162,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def install_gui_dependencies() -> None:
+    if shutil.which("dnf"):
+        run(["dnf", "-y", "install", "python3-qt6"])
+    elif shutil.which("apt-get"):
+        run(["apt-get", "update"])
+        run(["apt-get", "install", "-y", "python3-pyqt6"])
+    else:
+        sys.exit(
+            "Cannot automatically install PyQt6: supported package managers are dnf and apt-get. "
+            "Install PyQt6 for the system Python, then rerun with --gui."
+        )
+
+
 def launch_gui() -> int:
     try:
         import PyQt6  # noqa: F401
@@ -3170,7 +3183,7 @@ def launch_gui() -> int:
         answer = input("Install the GUI dependencies automatically now? [Y/n]: ").strip().lower()
         if answer not in ("", "y", "yes"):
             sys.exit("Aborted due to missing GUI dependencies.")
-        run([sys.executable, "-m", "pip", "install", f"{PROJECT_ROOT}[gui]"])
+        install_gui_dependencies()
 
     from gui.app import main as gui_main
 

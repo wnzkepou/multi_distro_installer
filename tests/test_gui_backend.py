@@ -86,20 +86,36 @@ class GuiBackendTests(unittest.TestCase):
             patch.dict("sys.modules", {"PyQt6": None, "gui.app": gui_app}),
             patch("builtins.input", return_value="y"),
             patch.object(multi_distro_installer, "run") as run,
+            patch.object(
+                multi_distro_installer.shutil,
+                "which",
+                side_effect=lambda command: "/usr/bin/dnf" if command == "dnf" else None,
+            ),
         ):
+            run.side_effect = lambda *_args: multi_distro_installer.sys.modules.__setitem__(
+                "PyQt6", ModuleType("PyQt6")
+            )
             result = multi_distro_installer.launch_gui()
 
         self.assertEqual(result, 0)
-        run.assert_called_once_with(
-            [
-                multi_distro_installer.sys.executable,
-                "-m",
-                "pip",
-                "install",
-                f"{multi_distro_installer.PROJECT_ROOT}[gui]",
-            ]
-        )
+        run.assert_called_once_with(["dnf", "-y", "install", "python3-qt6"])
         gui_main.assert_called_once_with()
+
+    def test_gui_dependency_install_uses_debian_package(self):
+        with (
+            patch.object(
+                multi_distro_installer.shutil,
+                "which",
+                side_effect=lambda command: "/usr/bin/apt-get" if command == "apt-get" else None,
+            ),
+            patch.object(multi_distro_installer, "run") as run,
+        ):
+            multi_distro_installer.install_gui_dependencies()
+
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [["apt-get", "update"], ["apt-get", "install", "-y", "python3-pyqt6"]],
+        )
 
     def test_gui_launch_aborts_when_dependency_install_is_declined(self):
         with (
