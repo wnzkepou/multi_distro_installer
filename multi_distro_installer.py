@@ -3164,7 +3164,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def install_gui_dependencies() -> None:
     if shutil.which("dnf"):
-        run(["dnf", "-y", "install", "python3-qt6"])
+        run(["dnf", "-y", "install", "python3-pyqt6"])
     elif shutil.which("apt-get"):
         run(["apt-get", "update"])
         run(["apt-get", "install", "-y", "python3-pyqt6"])

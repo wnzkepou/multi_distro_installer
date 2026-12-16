@@ -98,7 +98,7 @@ class GuiBackendTests(unittest.TestCase):
             result = multi_distro_installer.launch_gui()
 
         self.assertEqual(result, 0)
-        run.assert_called_once_with(["dnf", "-y", "install", "python3-qt6"])
+        run.assert_called_once_with(["dnf", "-y", "install", "python3-pyqt6"])
         gui_main.assert_called_once_with()
 
     def test_gui_dependency_install_uses_debian_package(self):
