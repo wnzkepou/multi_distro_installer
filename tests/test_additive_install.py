@@ -4,6 +4,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -219,6 +220,9 @@ class AdditiveInstallTests(unittest.TestCase):
             root_subvolume = top / "debian_gnome" / "@"
             (root_subvolume / "etc").mkdir(parents=True)
             (root_subvolume / "etc" / "debian_version").touch()
+            (root_subvolume / "etc" / "passwd").write_text(
+                "root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::/home/user:/bin/bash\n"
+            )
             with (
                 patch.object(
                     installer.subprocess,
@@ -228,6 +232,20 @@ class AdditiveInstallTests(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, "already installed"),
             ):
                 installer.validate_resumable_install_targets(top, [installer.DISTROS["3"]])
+
+    def test_add_mode_resumes_base_install_before_uid1000_user_creation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            root_subvolume = top / "fedora_gnome" / "@"
+            (root_subvolume / "etc").mkdir(parents=True)
+            (root_subvolume / "etc" / "fedora-release").touch()
+            (root_subvolume / "etc" / "passwd").write_text("root:x:0:0:root:/root:/bin/bash\n")
+            with patch.object(
+                installer.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+            ):
+                installer.validate_resumable_install_targets(top, [installer.DISTROS["2"]])
 
     def test_rpmfusion_release_rpms_are_installed_without_enabling_conflicting_repos(self):
         packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
@@ -246,6 +264,61 @@ class AdditiveInstallTests(unittest.TestCase):
                 *packages,
             ]
         )
+
+    def test_fedora_bootstrap_installs_rpmfusion_repositories(self):
+        distro = next(item for item in installer.DISTROS.values() if item["type"] == "fedora")
+        packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
+        arch = {
+            "efi_suffix": "x64",
+            "family": "amd64",
+            "fedora_arch": "x86_64",
+            "fedora_efi_pkg": "shim-x64",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target_root = Path(temp_dir) / distro["id"]
+            package_cache = Path(temp_dir) / "cache"
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(installer, "MOUNT_ROOT", Path(temp_dir)))
+                stack.enter_context(patch.object(installer, "get_arch_spec", return_value=arch))
+                stack.enter_context(patch.object(installer, "prepare_target_package_cache", return_value=package_cache))
+                stack.enter_context(patch.object(installer, "get_rpmfusion_release_packages", return_value=packages))
+                stack.enter_context(patch.object(installer, "chroot_env", return_value=nullcontext()))
+                run = stack.enter_context(patch.object(installer, "run"))
+                install_repos = stack.enter_context(patch.object(installer, "install_fedora_rpmfusion_repositories"))
+                for helper in (
+                    "install_fedora_starship",
+                    "configure_fedora_dnf",
+                    "ensure_fedora_zram",
+                    "install_fedora_amd_gpu_support",
+                    "install_rpmfusion_appstream_data",
+                    "enable_fedora_firefox_h264",
+                    "create_distro_swapfile",
+                    "provision_virtio_win_iso",
+                    "configure_snapd",
+                    "configure_flathub",
+                    "configure_font_substitutions",
+                    "chroot_run",
+                    "generate_fstab",
+                    "configure_post_chroot",
+                    "configure_distrobox",
+                ):
+                    stack.enter_context(patch.object(installer, helper))
+                installer._bootstrap_distro(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    distro,
+                    {"username": "dev"},
+                    {},
+                    installer.FONT_POLICY_ALTERNATIVES,
+                    False,
+                    False,
+                )
+
+        install_repos.assert_called_once_with(target_root, "x86_64", packages)
+        base_dnf_command = next(call.args[0] for call in run.call_args_list if call.args[0][0] == "dnf")
+        for package in packages:
+            self.assertNotIn(package, base_dnf_command)
 
     def test_fedora_starship_binary_is_verified_and_installed_atomically(self):
         archive_buffer = io.BytesIO()

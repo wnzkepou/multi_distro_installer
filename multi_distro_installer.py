@@ -1321,12 +1321,20 @@ def validate_resumable_install_targets(top_mnt: Path, selected_distros: list[Dis
             )
 
         root_subvolume = os_dir / "@"
-        for marker in release_markers[distro["type"]]:
-            if (root_subvolume / marker).is_file():
+        has_release_marker = any((root_subvolume / marker).is_file() for marker in release_markers[distro["type"]])
+        if has_release_marker:
+            passwd_file = root_subvolume / "etc" / "passwd"
+            has_initial_user = passwd_file.is_file() and any(
+                len(fields := line.split(":")) > 2 and fields[2] == "1000"
+                for line in passwd_file.read_text().splitlines()
+            )
+            if has_initial_user:
                 sys.exit(
                     f"Error: {distro['name']} is already installed in {root_subvolume}. "
                     "Use the maintenance reinstall action to replace it."
                 )
+            print(f"[RESUME] Found an incomplete {distro['name']} install root without its UID 1000 user.")
+            continue
         print(f"[RESUME] Reusing incomplete {distro['name']} subvolumes in {os_dir}.")
 
 
@@ -3018,7 +3026,7 @@ def _bootstrap_distro(
         with chroot_env(target, mount_run=False, mount_efivars=False):
             run(cmd)
             configure_fedora_dnf(target)
-            install_rpmfusion_repositories(target, arch["fedora_arch"], rpmfusion_release_packages)
+            install_fedora_rpmfusion_repositories(target, arch["fedora_arch"], rpmfusion_release_packages)
             install_fedora_starship(target, arch["fedora_arch"])
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
