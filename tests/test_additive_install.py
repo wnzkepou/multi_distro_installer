@@ -248,6 +248,78 @@ class AdditiveInstallTests(unittest.TestCase):
             ):
                 installer.validate_resumable_install_targets(top, [installer.DISTROS["2"]])
 
+    def test_add_mode_recognizes_interrupted_distrobox_setup_as_resumable(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            root_subvolume = top / "fedora_gnome" / "@"
+            metadata = root_subvolume / "etc" / "multiboot"
+            metadata.mkdir(parents=True)
+            (root_subvolume / "etc" / "fedora-release").touch()
+            (root_subvolume / "etc" / "passwd").write_text(
+                "root:x:0:0:root:/root:/bin/bash\nalesh:x:1000:1000::/home/alesh:/bin/bash\n"
+            )
+            (metadata / "os-id").write_text("fedora_gnome\n")
+            (metadata / "initial-user").write_text("alesh\n")
+            with patch.object(
+                installer.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["btrfs"], 0, "", ""),
+            ):
+                installer.validate_resumable_install_targets(top, [installer.DISTROS["2"]])
+
+    def test_bootstrap_resumes_after_distrobox_setup_failure(self):
+        distro = installer.DISTROS["2"]
+        username = "alesh"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / distro["id"]
+            metadata = target / "etc" / "multiboot"
+            metadata.mkdir(parents=True)
+            (target / "etc" / "fedora-release").touch()
+            (target / "etc" / "passwd").write_text(
+                f"root:x:0:0:root:/root:/bin/bash\n{username}:x:1000:1000::/home/{username}:/bin/bash\n"
+            )
+            (metadata / "os-id").write_text(f"{distro['id']}\n")
+            (metadata / "initial-user").write_text(f"{username}\n")
+            (target / "boot").mkdir()
+            (target / "boot" / "vmlinuz-6.0.0").touch()
+            (target / "boot" / "initramfs-6.0.0.img").touch()
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "get_arch_spec", return_value={"efi_suffix": "x64"}),
+                patch.object(installer, "run") as run,
+                patch.object(installer, "configure_distrobox") as configure,
+            ):
+                entry = installer._bootstrap_distro(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    distro,
+                    {"username": username},
+                    {},
+                    installer.FONT_POLICY_ALTERNATIVES,
+                    False,
+                    False,
+                )
+
+        configure.assert_called_once_with(target, distro, "/dev/btrfs", username)
+        self.assertEqual(entry["kernel"], "/vmlinuz-6.0.0")
+        self.assertEqual(entry["initrd"], "/initramfs-6.0.0.img")
+        self.assertEqual(run.call_args_list[-1], call(["umount", "-R", str(target)]))
+
+    def test_configure_distrobox_copies_workspace_launcher(self):
+        distro = installer.DISTROS["2"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            (target / "etc").mkdir()
+            (target / "etc" / "fstab").write_text("")
+            with patch.object(installer.subprocess, "check_output", return_value="btrfs-uuid"):
+                installer.configure_distrobox(target, distro, "/dev/nvme1n1p3", "alesh")
+
+            source = Path(installer.__file__).resolve().with_name("multiboot_distrobox.sh")
+            installed = target / "usr" / "local" / "bin" / "multiboot-distrobox"
+            self.assertEqual(installed.read_bytes(), source.read_bytes())
+            self.assertTrue(installed.stat().st_mode & 0o111)
+
     def test_rpmfusion_release_rpms_are_installed_without_enabling_conflicting_repos(self):
         packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
         with patch.object(installer, "run") as run:

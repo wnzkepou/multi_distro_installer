@@ -1339,6 +1339,28 @@ def os_subvolume_names(distro: DistroConfig) -> list[str]:
     return subvolumes
 
 
+def is_incomplete_distrobox_setup(root_subvolume: Path, distro_id: str) -> bool:
+    metadata_dir = root_subvolume / "etc" / "multiboot"
+    os_id_file = metadata_dir / "os-id"
+    username_file = metadata_dir / "initial-user"
+    passwd_file = root_subvolume / "etc" / "passwd"
+    launcher = root_subvolume / "usr" / "local" / "bin" / "multiboot-distrobox"
+    metadata_files = (os_id_file, username_file, passwd_file)
+    if any(path.is_symlink() or not path.is_file() for path in metadata_files):
+        return False
+    if launcher.exists() or launcher.is_symlink():
+        return False
+    if os_id_file.read_text(encoding="utf-8").strip() != distro_id:
+        return False
+    username = username_file.read_text(encoding="utf-8").strip()
+    if not username:
+        return False
+    return any(
+        len(fields := line.split(":")) > 2 and fields[0] == username and fields[2].isdigit() and fields[2] != "0"
+        for line in passwd_file.read_text(encoding="utf-8").splitlines()
+    )
+
+
 def validate_resumable_install_targets(top_mnt: Path, selected_distros: list[DistroConfig]):
     release_markers = {
         "fedora": ("etc/fedora-release",),
@@ -1383,6 +1405,9 @@ def validate_resumable_install_targets(top_mnt: Path, selected_distros: list[Dis
                 for line in passwd_file.read_text().splitlines()
             )
             if has_initial_user:
+                if is_incomplete_distrobox_setup(root_subvolume, distro["id"]):
+                    print(f"[RESUME] Completing interrupted Distrobox setup for {distro['name']}.")
+                    continue
                 sys.exit(
                     f"Error: {distro['name']} is already installed in {root_subvolume}. "
                     "Use the maintenance reinstall action to replace it."
@@ -2976,6 +3001,45 @@ def unmount_target_mounts(target_root: Path):
         raise RuntimeError(f"Target mounts remain after cleanup under {target_root}: {remaining}")
 
 
+def get_distro_boot_entry(target: Path, distro: DistroConfig) -> dict:
+    did = distro["id"]
+    boot_dir = target / "boot"
+    kernel_file = ""
+    initrd_file = ""
+    if distro["type"] == "fedora":
+        kernels = sorted(boot_dir.glob("vmlinuz-*"))
+        initrds = sorted(boot_dir.glob("initramfs-*.img"))
+        if kernels and initrds:
+            kernel = kernels[-1]
+            kernel_suffix = kernel.name.removeprefix("vmlinuz-")
+            initrd = next(
+                (item for item in reversed(initrds) if item.name == f"initramfs-{kernel_suffix}.img"),
+                None,
+            )
+            if initrd:
+                kernel_file = f"/{kernel.name}"
+                initrd_file = f"/{initrd.name}"
+    elif distro["type"] == "debian":
+        kernels = sorted(boot_dir.glob("vmlinuz-*"))
+        initrds = sorted(boot_dir.glob("initrd.img-*"))
+        if kernels:
+            kernel_file = f"/{did}/@/boot/{kernels[-1].name}"
+        if initrds:
+            initrd_file = f"/{did}/@/boot/{initrds[-1].name}"
+    elif distro["type"] == "alpine":
+        kernels = sorted(boot_dir.glob("vmlinuz-lts*"))
+        initrds = sorted(boot_dir.glob("initramfs-lts*"))
+        if kernels:
+            kernel_file = f"/{did}/@/boot/{kernels[-1].name}"
+        if initrds:
+            initrd_file = f"/{did}/@/boot/{initrds[-1].name}"
+    return {
+        "distro": distro,
+        "kernel": kernel_file,
+        "initrd": initrd_file,
+    }
+
+
 def _bootstrap_distro(
     p_efi: str,
     p_boot: str,
@@ -2993,6 +3057,20 @@ def _bootstrap_distro(
     target = MOUNT_ROOT / did
     target.mkdir(parents=True, exist_ok=True)
     run(["mount", "-o", f"subvol={did}/@,{BTRFS_OPTS}", p_btrfs, str(target)])
+    if is_incomplete_distrobox_setup(target, did):
+        stored_username = (target / "etc" / "multiboot" / "initial-user").read_text(encoding="utf-8").strip()
+        if stored_username != user_cfg["username"]:
+            raise RuntimeError(
+                f"Resume this interrupted {distro['name']} setup with its original user '{stored_username}'."
+            )
+        if distro["type"] == "fedora":
+            (target / "boot").mkdir(parents=True, exist_ok=True)
+            run(["mount", p_boot, str(target / "boot")])
+        print(f"[RESUME] Completing Distrobox setup and boot entry for {distro['name']}.")
+        configure_distrobox(target, distro, p_btrfs, stored_username)
+        boot_entry = get_distro_boot_entry(target, distro)
+        run(["umount", "-R", str(target)])
+        return boot_entry
 
     for mnt, sv_path, opts in [
         ("home", f"{did}/@home", BTRFS_OPTS),
@@ -3302,43 +3380,9 @@ def _bootstrap_distro(
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
     configure_distrobox(target, distro, p_btrfs, user_cfg["username"])
 
-    boot_dir = target / "boot"
-    kernel_file = ""
-    initrd_file = ""
-    if distro["type"] == "fedora":
-        kernels = sorted(boot_dir.glob("vmlinuz-*"))
-        initrds = sorted(boot_dir.glob("initramfs-*.img"))
-        if kernels and initrds:
-            kernel = kernels[-1]
-            kernel_suffix = kernel.name.removeprefix("vmlinuz-")
-            initrd = next(
-                (item for item in reversed(initrds) if item.name == f"initramfs-{kernel_suffix}.img"),
-                None,
-            )
-            if initrd:
-                kernel_file = f"/{kernel.name}"
-                initrd_file = f"/{initrd.name}"
-    elif distro["type"] == "debian":
-        kernels = sorted(boot_dir.glob("vmlinuz-*"))
-        initrds = sorted(boot_dir.glob("initrd.img-*"))
-        if kernels:
-            kernel_file = f"/{did}/@/boot/{kernels[-1].name}"
-        if initrds:
-            initrd_file = f"/{did}/@/boot/{initrds[-1].name}"
-    elif distro["type"] == "alpine":
-        kernels = sorted(boot_dir.glob("vmlinuz-lts*"))
-        initrds = sorted(boot_dir.glob("initramfs-lts*"))
-        if kernels:
-            kernel_file = f"/{did}/@/boot/{kernels[-1].name}"
-        if initrds:
-            initrd_file = f"/{did}/@/boot/{initrds[-1].name}"
-
+    boot_entry = get_distro_boot_entry(target, distro)
     run(["umount", "-R", str(target)])
-    return {
-        "distro": distro,
-        "kernel": kernel_file,
-        "initrd": initrd_file,
-    }
+    return boot_entry
 
 
 def bootstrap_distro(
