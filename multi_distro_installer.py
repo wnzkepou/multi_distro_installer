@@ -41,6 +41,7 @@ MOK_DIR = CACHE_DIR / "mok"
 MOUNT_ROOT = Path("/mnt/multiboot_target")
 BTRFS_OPTS = "defaults,noatime,compress=zstd:1,space_cache=v2"
 BTRFS_NOCOW_OPTS = "defaults,noatime,nodatacow"
+EFI_SYSTEM_PARTITION_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 REFIND_VERSION = "0.14.2"
 REFIND_ZIP_URL = (
     f"https://sourceforge.net/projects/refind/files/{REFIND_VERSION}/refind-bin-{REFIND_VERSION}.zip/download"
@@ -758,6 +759,9 @@ def load_install_config(config_path: Path) -> dict:
 def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict, str, bool, bool]:
     device = config.get("device")
     target_ids = config.get("targets")
+    install_mode = config.get("install_mode", "wipe")
+    if install_mode not in ("wipe", "add"):
+        raise ValueError("Install mode must be 'wipe' or 'add'")
     if not isinstance(device, str) or not device.startswith("/dev/"):
         raise ValueError("Install configuration requires a valid /dev target device")
     if not isinstance(target_ids, list) or not target_ids:
@@ -766,6 +770,9 @@ def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict
     if unknown:
         raise ValueError(f"Unknown installation targets: {', '.join(unknown)}")
     selected = [next(distro for distro in DISTROS.values() if distro["id"] == target_id) for target_id in target_ids]
+
+    if install_mode == "add":
+        validate_add_targets(selected)
 
     has_linux = any(distro["type"] != "android" for distro in selected)
     username = config.get("username")
@@ -794,6 +801,181 @@ def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict
         "gid": 1000,
     }
     return device, selected, user_cfg, font_policy, install_rocm, install_rocm_dev
+
+
+def validate_add_targets(selected_distros: list[DistroConfig]) -> None:
+    unsupported = [distro["name"] for distro in selected_distros if distro["type"] == "android"]
+    if unsupported:
+        raise ValueError(
+            "Android cannot be added without allocating new GPT partitions; "
+            f"remove {', '.join(unsupported)} from the additive selection"
+        )
+
+
+def existing_fedora_partitions(disk: str) -> tuple[str, str, str, dict]:
+    if not Path(disk).is_block_device():
+        sys.exit(f"Error: {disk} is not a valid block device.")
+    result = subprocess.run(
+        [
+            "lsblk",
+            "--json",
+            "--bytes",
+            "--paths",
+            "--output",
+            "PATH,TYPE,PTTYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTN,SIZE,MOUNTPOINTS",
+            disk,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    devices = json.loads(result.stdout).get("blockdevices", [])
+    if len(devices) != 1 or devices[0].get("type") != "disk":
+        sys.exit(f"Error: Could not inspect a single disk at {disk}.")
+    device = devices[0]
+    if str(device.get("pttype") or "").lower() != "gpt":
+        sys.exit(f"Error: {disk} must use a GPT partition table for additive installation.")
+    partitions = [part for part in device.get("children") or [] if part.get("type") == "part"]
+    btrfs_parts = [part for part in partitions if str(part.get("fstype", "")).lower() == "btrfs"]
+    if len(btrfs_parts) != 1:
+        sys.exit(f"Error: Expected exactly one Btrfs partition on {disk}; found {len(btrfs_parts)}.")
+    btrfs_part = btrfs_parts[0]
+
+    efi_parts = [
+        part
+        for part in partitions
+        if str(part.get("parttype", "")).lower() == EFI_SYSTEM_PARTITION_GUID
+        or (
+            str(part.get("fstype", "")).lower() in {"vfat", "fat", "fat32"}
+            and str(part.get("label") or part.get("partlabel") or "").strip().lower()
+            in {"efi", "efi-system", "efi system partition"}
+        )
+    ]
+    if len(efi_parts) != 1:
+        sys.exit(f"Error: Expected exactly one EFI System Partition on {disk}; found {len(efi_parts)}.")
+
+    boot_parts = [
+        part
+        for part in partitions
+        if str(part.get("label") or "").strip().lower() in {"boot", "fedora_boot"}
+        or str(part.get("partlabel") or "").strip().lower() in {"boot", "fedora_boot"}
+    ]
+    if not boot_parts:
+        efi_number = int(efi_parts[0].get("partn") or 0)
+        btrfs_number = int(btrfs_part.get("partn") or 0)
+        boot_parts = [
+            part
+            for part in partitions
+            if str(part.get("fstype", "")).lower() == "ext4"
+            and efi_number < int(part.get("partn") or 0) < btrfs_number
+        ]
+    if len(boot_parts) != 1:
+        sys.exit(f"Error: Expected exactly one Fedora /boot partition on {disk}; found {len(boot_parts)}.")
+
+    if not btrfs_part.get("partn"):
+        sys.exit(f"Error: Could not determine the partition number for {btrfs_part.get('path')}.")
+    disk_info = {
+        "btrfs_number": int(btrfs_part["partn"]),
+        "partitions_mounted": any(
+            mount for part in partitions for mount in part.get("mountpoints") or []
+        ),
+    }
+    return str(efi_parts[0]["path"]), str(boot_parts[0]["path"]), str(btrfs_part["path"]), disk_info
+
+
+def adjacent_free_partition_end(parted_output: str, partition_number: int) -> str | None:
+    partition_end: int | None = None
+    free_regions: list[tuple[int, str, int]] = []
+    for line in parted_output.splitlines():
+        fields = line.rstrip(";").split(":")
+        if len(fields) < 4:
+            continue
+        if fields[0].strip() == str(partition_number):
+            partition_end = int(fields[2].removesuffix("B"))
+        elif not fields[0].strip() and fields[-1].strip().lower() == "free space":
+            free_start = int(fields[1].removesuffix("B"))
+            free_end = int(fields[2].removesuffix("B"))
+            free_regions.append((free_start, fields[2], free_end))
+
+    if partition_end is None:
+        raise RuntimeError(f"parted did not report partition {partition_number}")
+    for free_start, free_end_text, free_end in free_regions:
+        if partition_end < free_end and free_start <= partition_end + 1024 * 1024:
+            return free_end_text
+    return None
+
+
+def grow_btrfs_partition_if_safe(disk: str, p_btrfs: str, disk_info: dict) -> bool:
+    if disk_info["partitions_mounted"]:
+        print(f"[INFO] A partition on {disk} is mounted; leaving partition boundaries unchanged.")
+        return False
+    layout = subprocess.run(
+        ["parted", "-m", "-s", disk, "unit", "B", "print", "free"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    free_end = adjacent_free_partition_end(layout.stdout, disk_info["btrfs_number"])
+    if free_end is None:
+        return False
+
+    print(f"[INFO] Extending {p_btrfs} into directly adjacent unallocated space.")
+    run(["parted", "-s", disk, "resizepart", str(disk_info["btrfs_number"]), free_end])
+    run(["partprobe", disk])
+    return True
+
+
+def verify_existing_fedora(top_mnt: Path) -> None:
+    fedora_roots = [top_mnt / "root"]
+    fedora_roots.extend(
+        item / "@"
+        for item in top_mnt.iterdir()
+        if item.is_dir() and not item.is_symlink() and item.name.startswith("fedora_")
+    )
+    if not any((root / "etc" / "fedora-release").is_file() for root in fedora_roots):
+        sys.exit(
+            "Error: The selected Btrfs filesystem does not contain a recognizable Fedora installation "
+            "(expected root/etc/fedora-release or <fedora-id>/@/etc/fedora-release)."
+        )
+
+
+def validate_existing_fedora_pool(p_btrfs: str, selected_distros: list[DistroConfig]) -> None:
+    top_mnt = MOUNT_ROOT / "btrfs_top"
+    top_mnt.mkdir(parents=True, exist_ok=True)
+    if os.path.ismount(top_mnt):
+        sys.exit(f"Error: Refusing to inspect {p_btrfs}; {top_mnt} is already mounted.")
+    run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
+    try:
+        verify_existing_fedora(top_mnt)
+        existing_targets = [
+            distro["id"]
+            for distro in selected_distros
+            if (top_mnt / distro["id"]).exists() or (top_mnt / distro["id"]).is_symlink()
+        ]
+        if existing_targets:
+            sys.exit(
+                "Error: Selected system folders already exist in the Btrfs pool: "
+                f"{', '.join(existing_targets)}. Use the maintenance reinstall action instead."
+            )
+
+        shared_dir = top_mnt / "shared"
+        if shared_dir.is_symlink():
+            sys.exit("Error: Refusing to use a symlink at the Btrfs pool's shared directory.")
+        for name in ("@projects", "@containers", "@swap", "@libvirt"):
+            path = shared_dir / name
+            if path.is_symlink():
+                sys.exit(f"Error: Refusing to use a symlink at the shared Btrfs path {path}.")
+            if path.exists():
+                check = subprocess.run(
+                    ["btrfs", "subvolume", "show", str(path)],
+                    capture_output=True,
+                    text=True,
+                )
+                if check.returncode != 0:
+                    sys.exit(f"Error: Existing shared path {path} is not a Btrfs subvolume; leaving it untouched.")
+    finally:
+        if os.path.ismount(top_mnt):
+            run(["umount", str(top_mnt)])
 
 
 def generate_local_mok() -> dict[str, Path]:
@@ -1017,8 +1199,8 @@ def ensure_shared_subvolumes(top_mnt: Path):
         sv_path = shared_dir / sv
         if not sv_path.exists():
             run(["btrfs", "subvolume", "create", str(sv_path)])
-    run(["chattr", "+C", str(shared_dir / "@swap")])
-    run(["chattr", "+C", str(shared_dir / "@libvirt")])
+            if sv in ("@swap", "@libvirt"):
+                run(["chattr", "+C", str(sv_path)])
 
 
 def create_single_os_subvolumes(top_mnt: Path, distro: DistroConfig):
@@ -1055,15 +1237,38 @@ def wipe_os_folder_subvolumes(top_mnt: Path, os_id: str):
         swapfile.unlink()
 
 
-def create_btrfs_subvolumes(p_btrfs: str, selected_distros: list[DistroConfig]):
+def create_btrfs_subvolumes(
+    p_btrfs: str,
+    selected_distros: list[DistroConfig],
+    *,
+    additive: bool = False,
+    grow_filesystem: bool = False,
+):
     top_mnt = MOUNT_ROOT / "btrfs_top"
     top_mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
-    ensure_shared_subvolumes(top_mnt)
-    for d in selected_distros:
-        if d["type"] != "android":
-            create_single_os_subvolumes(top_mnt, d)
-    run(["umount", str(top_mnt)])
+    try:
+        if grow_filesystem:
+            run(["btrfs", "filesystem", "resize", "max", str(top_mnt)])
+        if additive:
+            verify_existing_fedora(top_mnt)
+            existing_targets = [
+                distro["id"]
+                for distro in selected_distros
+                if (top_mnt / distro["id"]).exists() or (top_mnt / distro["id"]).is_symlink()
+            ]
+            if existing_targets:
+                sys.exit(
+                    "Error: Selected system folders already exist in the Btrfs pool: "
+                    f"{', '.join(existing_targets)}. Use the maintenance reinstall action instead."
+                )
+        ensure_shared_subvolumes(top_mnt)
+        for d in selected_distros:
+            if d["type"] != "android":
+                create_single_os_subvolumes(top_mnt, d)
+    finally:
+        if os.path.ismount(top_mnt):
+            run(["umount", str(top_mnt)])
 
 
 def create_distro_swapfile(target_root: Path, distro_id: str, size_gb: int):
@@ -2953,6 +3158,8 @@ def setup_refind_and_shim(
     boot_entries: list[dict],
     mok: dict[str, Path],
     user_cfg: dict,
+    *,
+    additive: bool = False,
 ):
     arch = get_arch_spec()
     sfx = arch["efi_suffix"]
@@ -2983,12 +3190,29 @@ def setup_refind_and_shim(
             break
 
     if not shim_src:
+        run(["umount", str(efi_mnt)])
         sys.exit(f"Error: Official Microsoft-CA signed {shim_name} not found on EFI partition.")
 
     refind_dir = efi_mnt / "EFI" / "refind"
     boot_fallback_dir = efi_mnt / "EFI" / "BOOT"
+    existing_refind_conf = refind_dir / "refind.conf"
+    existing_refind_text = existing_refind_conf.read_text() if additive and existing_refind_conf.is_file() else ""
+    if additive and existing_refind_text and not any(
+        marker in existing_refind_text
+        for marker in ("# Generated by Multi-Distro", "# Synced by Multi-Distro")
+    ):
+        run(["umount", str(efi_mnt)])
+        sys.exit(
+            "Error: EFI/ refind.conf is managed by another installation. "
+            "It was left untouched; configure the new system's boot entry separately."
+        )
+    if additive and refind_dir.exists() and not existing_refind_text and any(refind_dir.iterdir()):
+        run(["umount", str(efi_mnt)])
+        sys.exit("Error: EFI/refind contains files but no installer-owned refind.conf; refusing to overwrite it.")
+
     refind_dir.mkdir(parents=True, exist_ok=True)
-    boot_fallback_dir.mkdir(parents=True, exist_ok=True)
+    if not additive:
+        boot_fallback_dir.mkdir(parents=True, exist_ok=True)
 
     fedora_efi_dir = refind_dir / "fedora"
     fedora_efi_dir.mkdir(parents=True, exist_ok=True)
@@ -3033,12 +3257,14 @@ def setup_refind_and_shim(
         ]
     )
     copy_efi_file(shim_src, refind_dir / shim_name)
-    copy_efi_file(shim_src, boot_fallback_dir / boot_fallback_name)
-    copy_efi_file(signed_refind, boot_fallback_dir / grub_name)
+    if not additive:
+        copy_efi_file(shim_src, boot_fallback_dir / boot_fallback_name)
+        copy_efi_file(signed_refind, boot_fallback_dir / grub_name)
     if mm_src and mm_src.exists():
         copy_efi_file(mm_src, refind_dir / mm_name)
-        copy_efi_file(mm_src, boot_fallback_dir / mm_name)
-    copy_efi_file(mok["der"], efi_mnt / "MOK.der")
+        if not additive:
+            copy_efi_file(mm_src, boot_fallback_dir / mm_name)
+    copy_efi_file(mok["der"], refind_dir / "MOK.der" if additive else efi_mnt / "MOK.der")
 
     btrfs_drv = drivers_dst / f"btrfs_{sfx}.efi"
     if btrfs_drv.exists():
@@ -3106,12 +3332,34 @@ def setup_refind_and_shim(
             ]
         )
 
+    if additive:
+        existing_entries = re.findall(r"(?ms)^menuentry\b[^\n]*\n.*?^\}", existing_refind_text)
+        stanzas.extend(line for entry in existing_entries for line in (entry, ""))
+        fedora_shim = efi_mnt / "EFI" / "fedora" / shim_name
+        existing_fedora_entry = any(
+            f"/EFI/fedora/{shim_name}".lower() in entry.lower() for entry in existing_entries
+        )
+        if fedora_shim.is_file() and not existing_fedora_entry:
+            efi_partuuid = subprocess.check_output(
+                ["blkid", "-s", "PARTUUID", "-o", "value", p_efi], text=True
+            ).strip()
+            stanzas.extend(
+                [
+                    'menuentry "Existing Fedora (Secure Boot)" {',
+                    f"    volume {efi_partuuid}",
+                    f"    loader /EFI/fedora/{shim_name}",
+                    "}",
+                    "",
+                ]
+            )
+
     (refind_dir / "refind.conf").write_text("\n".join(stanzas))
 
     if Path("/sys/firmware/efi/efivars").is_dir():
         print("\n--- Queuing Local MOK for UEFI MokManager Enrollment on First Reboot ---")
         pw = user_cfg.get("mok_password", user_cfg["password"])
         run(["mokutil", "--import", str(mok["der"])], input_text=f"{pw}\n{pw}\n", check=False)
+        efi_part_number = subprocess.check_output(["lsblk", "-no", "PARTN", p_efi], text=True).strip()
         run(
             [
                 "efibootmgr",
@@ -3119,9 +3367,13 @@ def setup_refind_and_shim(
                 "--disk",
                 disk,
                 "--part",
-                "1",
+                efi_part_number,
                 "--label",
-                f"rEFInd Secure Boot ({arch['family']})",
+                (
+                    f"Multi-Distro Secure Boot ({arch['family']})"
+                    if additive
+                    else f"rEFInd Secure Boot ({arch['family']})"
+                ),
                 "--loader",
                 f"\\EFI\\refind\\{shim_name}",
             ],
@@ -3159,6 +3411,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Install Fedora, Debian, Alpine, and Android")
     parser.add_argument("--config-json", type=Path, help="Non-interactive installation configuration")
     parser.add_argument("--gui", action="store_true", help="Install GUI dependencies when needed and launch the GUI")
+    parser.add_argument(
+        "--add-to-existing",
+        action="store_true",
+        help="Add Debian or Alpine to an existing Fedora Btrfs installation without wiping its partitions",
+    )
     return parser.parse_args(argv)
 
 
@@ -3205,6 +3462,8 @@ def main(argv: list[str] | None = None):
     try:
         if config_path is not None:
             config = load_install_config(config_path)
+            if args.add_to_existing:
+                config["install_mode"] = "add"
             disk, selected_distros, user_cfg, font_policy, install_rocm, install_rocm_dev = validate_install_config(
                 config
             )
@@ -3218,6 +3477,17 @@ def main(argv: list[str] | None = None):
     finally:
         if config_path is not None:
             config_path.unlink(missing_ok=True)
+
+    install_mode = config.get("install_mode", "wipe") if config else ("add" if args.add_to_existing else "wipe")
+    if install_mode == "add":
+        validate_add_targets(selected_distros)
+        if config is None:
+            confirmation = input(
+                f"\nExisting Fedora on {disk} will be preserved; new systems will be added to its Btrfs pool. "
+                f"Type 'ADD {disk}' to continue: "
+            )
+            if confirmation.strip() != f"ADD {disk}":
+                sys.exit("Additive installation cancelled.")
 
     linux_distros = [distro for distro in selected_distros if distro["type"] != "android"]
     android_request: AndroidInstallRequest | None = None
@@ -3244,12 +3514,25 @@ def main(argv: list[str] | None = None):
             install_rocm, install_rocm_dev = False, False
             user_cfg = {"password": prompt_mok_enrollment_password()}
 
-    print("[STEP 2/5] Preparing target disk")
-    check_and_wipe_disk(disk, confirmed=config is not None)
-    print("[STEP 3/5] Creating GPT partitions and Btrfs pool")
+    if install_mode == "add":
+        print("[STEP 2/5] Inspecting existing Fedora partitions")
+        p_efi, p_boot, p_btrfs, disk_info = existing_fedora_partitions(disk)
+        validate_existing_fedora_pool(p_btrfs, selected_distros)
+        grow_btrfs_partition_if_safe(disk, p_btrfs, disk_info)
+        print("[STEP 3/5] Preparing the existing Btrfs pool without formatting partitions")
+    else:
+        print("[STEP 2/5] Preparing target disk")
+        check_and_wipe_disk(disk, confirmed=config is not None)
+        print("[STEP 3/5] Creating GPT partitions and Btrfs pool")
+        p_efi, p_boot, p_btrfs = create_partitions(disk)
+
     mok = generate_local_mok()
-    p_efi, p_boot, p_btrfs = create_partitions(disk)
-    create_btrfs_subvolumes(p_btrfs, selected_distros)
+    create_btrfs_subvolumes(
+        p_btrfs,
+        selected_distros,
+        additive=install_mode == "add",
+        grow_filesystem=install_mode == "add",
+    )
     boot_entries = []
 
     print("[STEP 4/5] Bootstrapping selected Linux distributions")
@@ -3260,7 +3543,16 @@ def main(argv: list[str] | None = None):
         boot_entries.append(entry)
 
     print("[STEP 5/5] Installing Secure Boot entries")
-    setup_refind_and_shim(disk, p_efi, p_boot, p_btrfs, boot_entries, mok, user_cfg)
+    setup_refind_and_shim(
+        disk,
+        p_efi,
+        p_boot,
+        p_btrfs,
+        boot_entries,
+        mok,
+        user_cfg,
+        additive=install_mode == "add",
+    )
     if android_request is not None:
         install_selected_android(p_efi, p_btrfs, android_request, mok)
     print("\n=== Installation Complete ===")

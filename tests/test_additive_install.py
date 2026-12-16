@@ -1,0 +1,240 @@
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import multi_distro_installer as installer
+import multiboot_maint
+
+
+class AdditiveInstallTests(unittest.TestCase):
+    def test_cli_exposes_add_to_existing_mode(self):
+        self.assertTrue(installer.parse_args(["--add-to-existing"]).add_to_existing)
+
+    def _lsblk_result(self, *, installer_labels: bool = False) -> subprocess.CompletedProcess:
+        efi_label = "EFI" if installer_labels else None
+        boot_label = "FEDORA_BOOT" if installer_labels else "boot"
+        btrfs_label = "MULTIBOOT_POOL" if installer_labels else "fedora"
+        payload = {
+            "blockdevices": [
+                {
+                    "path": "/dev/nvme0n1",
+                    "type": "disk",
+                    "pttype": "gpt",
+                    "size": 20_000_000_000,
+                    "children": [
+                        {
+                            "path": "/dev/nvme0n1p1",
+                            "type": "part",
+                            "parttype": installer.EFI_SYSTEM_PARTITION_GUID,
+                            "partn": 1,
+                            "fstype": "vfat",
+                            "label": efi_label,
+                            "size": 1_000_000_000,
+                        },
+                        {
+                            "path": "/dev/nvme0n1p2",
+                            "type": "part",
+                            "partn": 2,
+                            "fstype": "ext4",
+                            "label": boot_label,
+                            "size": 2_000_000_000,
+                        },
+                        {
+                            "path": "/dev/nvme0n1p3",
+                            "type": "part",
+                            "partn": 3,
+                            "fstype": "btrfs",
+                            "label": btrfs_label,
+                            "size": 16_000_000_000,
+                            "mountpoints": ["/"] if not installer_labels else [],
+                        },
+                    ],
+                }
+            ]
+        }
+        return subprocess.CompletedProcess(["lsblk"], 0, json.dumps(payload), "")
+
+    def test_detects_standard_fedora_partitions_by_type_and_filesystem(self):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(installer.subprocess, "run", return_value=self._lsblk_result()),
+        ):
+            efi, boot, btrfs, info = installer.existing_fedora_partitions("/dev/nvme0n1")
+
+        self.assertEqual((efi, boot, btrfs), ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+        self.assertTrue(info["partitions_mounted"])
+
+    def test_detects_installer_pool_labels(self):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(
+                installer.subprocess,
+                "run",
+                return_value=self._lsblk_result(installer_labels=True),
+            ),
+        ):
+            efi, boot, btrfs, _ = installer.existing_fedora_partitions("/dev/nvme0n1")
+
+        self.assertEqual((efi, boot, btrfs), ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+
+    def test_add_mode_rejects_android_that_requires_new_gpt_partitions(self):
+        config = {
+            "device": "/dev/nvme0n1",
+            "targets": ["android_aosp"],
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "mok",
+            "install_mode": "add",
+        }
+        with self.assertRaisesRegex(ValueError, "Android cannot be added"):
+            installer.validate_install_config(config)
+
+    def test_add_mode_grows_only_into_confirmed_adjacent_free_space(self):
+        info = {
+            "btrfs_number": 3,
+            "partitions_mounted": False,
+        }
+        layout = subprocess.CompletedProcess(
+            ["parted"],
+            0,
+            "BYT;\n/dev/nvme0n1:20000000000B:scsi:512:512:gpt:disk;\n"
+            "1:1000000B:1000000000B:999000000B:fat32:EFI:boot, esp;\n"
+            "2:1001000000B:3001000000B:2000000000B:ext4:boot;\n"
+            "3:3001000000B:19000000000B:16000000000B:btrfs:fedora;\n"
+            ":19000000001B:19999000000B:999000000B:Free Space;\n",
+            "",
+        )
+        with (
+            patch.object(installer.subprocess, "run", return_value=layout),
+            patch.object(installer, "run") as run,
+        ):
+            self.assertTrue(installer.grow_btrfs_partition_if_safe("/dev/nvme0n1", "/dev/nvme0n1p3", info))
+
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [
+                ["parted", "-s", "/dev/nvme0n1", "resizepart", "3", "19999000000B"],
+                ["partprobe", "/dev/nvme0n1"],
+            ],
+        )
+
+    def test_partition_growth_ignores_free_space_before_btrfs(self):
+        layout = (
+            "BYT;\n/dev/nvme0n1:20000000000B:scsi:512:512:gpt:disk;\n"
+            "1:1000000B:1000000000B:999000000B:fat32:EFI:boot, esp;\n"
+            ":1000000001B:2000000000B:999000000B:Free Space;\n"
+            "3:2000000001B:19000000000B:16999000000B:btrfs:fedora;\n"
+        )
+        self.assertIsNone(installer.adjacent_free_partition_end(layout, 3))
+
+    def test_add_mode_does_not_resize_a_mounted_btrfs_partition(self):
+        info = {
+            "btrfs_number": 3,
+            "partitions_mounted": True,
+        }
+        with patch.object(installer, "run") as run:
+            self.assertFalse(installer.grow_btrfs_partition_if_safe("/dev/nvme0n1", "/dev/nvme0n1p3", info))
+
+        run.assert_not_called()
+
+    def test_add_mode_refuses_to_reuse_an_existing_system_folder(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir) / "btrfs_top"
+            (top / "debian_gnome").mkdir(parents=True)
+            with (
+                patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
+                patch.object(installer, "verify_existing_fedora"),
+                patch.object(installer.os.path, "ismount", return_value=True),
+                patch.object(installer, "run") as run,
+                self.assertRaisesRegex(SystemExit, "Selected system folders already exist"),
+            ):
+                installer.create_btrfs_subvolumes(
+                    "/dev/nvme0n1p3",
+                    [installer.DISTROS["3"]],
+                    additive=True,
+                )
+
+        self.assertFalse(any(call.args[0][:3] == ["btrfs", "subvolume", "create"] for call in run.call_args_list))
+
+    def test_add_mode_never_wipes_or_recreates_partitions(self):
+        config = {
+            "device": "/dev/nvme0n1",
+            "targets": ["debian_gnome"],
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "mok",
+            "install_mode": "add",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "install.json"
+            config_path.write_text(json.dumps(config))
+            with (
+                patch.object(installer.os, "geteuid", return_value=0),
+                patch.object(installer, "prepare_installer_cache"),
+                patch.object(installer, "preflight_check"),
+                patch.object(
+                    installer,
+                    "existing_fedora_partitions",
+                    return_value=("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3", {}),
+                ),
+                patch.object(installer, "validate_existing_fedora_pool"),
+                patch.object(installer, "grow_btrfs_partition_if_safe", return_value=False),
+                patch.object(installer, "generate_local_mok", return_value={}),
+                patch.object(installer, "create_btrfs_subvolumes") as create_subvolumes,
+                patch.object(installer, "bootstrap_distro", return_value={"distro": installer.DISTROS["3"]}),
+                patch.object(installer, "setup_refind_and_shim") as setup_refind,
+                patch.object(installer, "check_and_wipe_disk") as wipe_disk,
+                patch.object(installer, "create_partitions") as create_partitions,
+            ):
+                installer.main(["--config-json", str(config_path)])
+
+        wipe_disk.assert_not_called()
+        create_partitions.assert_not_called()
+        create_subvolumes.assert_called_once_with(
+            "/dev/nvme0n1p3",
+            [installer.DISTROS["3"]],
+            additive=True,
+            grow_filesystem=True,
+        )
+        self.assertTrue(setup_refind.call_args.kwargs["additive"])
+
+    def test_maintenance_resolves_efi_and_boot_from_the_selected_btrfs_disk(self):
+        with (
+            patch.object(
+                multiboot_maint.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["blkid"], 0, "", ""),
+            ),
+            patch("builtins.input", return_value="/dev/nvme0n1p3"),
+            patch.object(multiboot_maint.subprocess, "check_output", return_value="nvme0n1"),
+            patch.object(
+                installer,
+                "existing_fedora_partitions",
+                return_value=("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3", {}),
+            ),
+        ):
+            partitions = multiboot_maint.find_partitions()
+
+        self.assertEqual(partitions, ("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3"))
+
+    def test_existing_fedora_verification_recognizes_stock_and_pool_layouts(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            top = Path(temp_dir)
+            (top / "root" / "etc").mkdir(parents=True)
+            (top / "root" / "etc" / "fedora-release").touch()
+            installer.verify_existing_fedora(top)
+
+            (top / "root").rename(top / "fedora_kde")
+            (top / "fedora_kde" / "@").mkdir()
+            (top / "fedora_kde" / "@" / "etc").mkdir()
+            (top / "fedora_kde" / "@" / "etc" / "fedora-release").touch()
+            installer.verify_existing_fedora(top)
+
+
+if __name__ == "__main__":
+    unittest.main()

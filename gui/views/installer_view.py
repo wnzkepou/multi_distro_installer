@@ -44,7 +44,16 @@ class FreshInstallerView(QWidget):
         container = QWidget()
         layout = QVBoxLayout(container)
 
-        drive_group = QGroupBox("1. Target Block Device")
+        mode_group = QGroupBox("1. Installation Mode")
+        mode_layout = QVBoxLayout(mode_group)
+        self.install_mode = QComboBox()
+        self.install_mode.addItem("Fresh install (erase target drive)", "wipe")
+        self.install_mode.addItem("Add systems to existing Fedora Btrfs", "add")
+        self.install_mode.currentIndexChanged.connect(self._update_dynamic_sections)
+        mode_layout.addWidget(self.install_mode)
+        layout.addWidget(mode_group)
+
+        drive_group = QGroupBox("2. Target Block Device")
         drive_row = QHBoxLayout(drive_group)
         self.drive_combo = QComboBox()
         refresh = QPushButton("Refresh")
@@ -53,7 +62,7 @@ class FreshInstallerView(QWidget):
         drive_row.addWidget(refresh)
         layout.addWidget(drive_group)
 
-        os_group = QGroupBox("2. Target Operating Systems")
+        os_group = QGroupBox("3. Target Operating Systems")
         os_grid = QGridLayout(os_group)
         for index, distro in enumerate(DISTROS.values()):
             checkbox = QCheckBox(f"{distro['name']} ({distro['id']})")
@@ -62,7 +71,7 @@ class FreshInstallerView(QWidget):
             os_grid.addWidget(checkbox, index // 2, index % 2)
         layout.addWidget(os_group)
 
-        self.android_group = QGroupBox("3. Android Image & Userdata")
+        self.android_group = QGroupBox("4. Android Image & Userdata")
         android_form = QFormLayout(self.android_group)
         source_row = QHBoxLayout()
         self.android_source = QLineEdit()
@@ -83,7 +92,7 @@ class FreshInstallerView(QWidget):
         self.android_group.setVisible(False)
         layout.addWidget(self.android_group)
 
-        options_group = QGroupBox("4. Graphics & Fonts")
+        options_group = QGroupBox("5. Graphics & Fonts")
         options_layout = QVBoxLayout(options_group)
         self.rocm_runtime = QCheckBox("Install optional ROCm runtime")
         self.rocm_dev = QCheckBox("Install ROCm development tools")
@@ -95,7 +104,7 @@ class FreshInstallerView(QWidget):
         options_layout.addWidget(self.microsoft_fonts)
         layout.addWidget(options_group)
 
-        self.credentials_group = QGroupBox("5. Credentials")
+        self.credentials_group = QGroupBox("6. Credentials")
         credentials = QFormLayout(self.credentials_group)
         self.username = QLineEdit("dev")
         self.user_password = QLineEdit()
@@ -153,6 +162,19 @@ class FreshInstallerView(QWidget):
             self.android_source.setText(path)
 
     def _update_dynamic_sections(self) -> None:
+        adding = self.install_mode.currentData() == "add"
+        for distro in DISTROS.values():
+            checkbox = self.os_checks[distro["id"]]
+            unsupported = adding and distro["type"] == "android"
+            if unsupported and checkbox.isChecked():
+                checkbox.setChecked(False)
+            checkbox.setEnabled(not unsupported)
+            checkbox.setToolTip(
+                "Android requires new GPT partitions; existing partitions are preserved in additive mode."
+                if unsupported
+                else ""
+            )
+
         selected = [name for name, checkbox in self.os_checks.items() if checkbox.isChecked()]
         has_android = "android_aosp" in selected
         has_linux = any(name != "android_aosp" for name in selected)
@@ -167,6 +189,12 @@ class FreshInstallerView(QWidget):
             self.username.setEnabled(True)
             self.user_password.setEnabled(True)
             self.root_password.setEnabled(True)
+        if adding:
+            self.install_button.setText("Add Systems (Preserve Existing Partitions)")
+            self.install_button.setStyleSheet("background: #166534; color: white; font-weight: bold; padding: 10px;")
+        else:
+            self.install_button.setText("Wipe Target Drive & Install")
+            self.install_button.setStyleSheet("background: #b91c1c; color: white; font-weight: bold; padding: 10px;")
 
     def _start_install(self) -> None:
         device = self.drive_combo.currentData()
@@ -184,10 +212,20 @@ class FreshInstallerView(QWidget):
             QMessageBox.warning(self, "Missing credentials", "Fill in all required password fields.")
             return
 
+        adding = self.install_mode.currentData() == "add"
+        confirmation_title = "Confirm additive installation" if adding else "Confirm disk wipe"
+        confirmation_message = (
+            f"No partitions on {device} will be formatted or moved. The Btrfs partition may grow only into "
+            "directly adjacent unallocated space. Existing data and subvolumes are preserved; Fedora targets "
+            "may add or update kernel files on the shared /boot partition. A rEFInd boot entry will be added.\n"
+            f"Type {device} to continue:"
+            if adding
+            else f"All data on {device} will be erased.\nType {device} to continue:"
+        )
         confirmation, accepted = QInputDialog.getText(
             self,
-            "Confirm disk wipe",
-            f"All data on {device} will be erased.\nType {device} to continue:",
+            confirmation_title,
+            confirmation_message,
         )
         if not accepted or confirmation.strip() != device:
             return
@@ -195,6 +233,7 @@ class FreshInstallerView(QWidget):
         payload = {
             "device": device,
             "targets": selected,
+            "install_mode": "add" if adding else "wipe",
             "username": self.username.text().strip(),
             "user_password": self.user_password.text(),
             "root_password": self.root_password.text(),

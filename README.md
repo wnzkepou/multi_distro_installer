@@ -125,6 +125,16 @@ sudo ./multi_distro_installer.py
 4. Downloads: Linux distro downloads reuse cached files and fetch missing files automatically.
 5. Initial User: For Linux installations, enforces `UID 1000` / `GID 1000` and sets initial user, root, and MOK enrollment passwords. Android-only installs prompt for the MOK enrollment password; Android's first-run wizard handles its user setup.
 
+### Add Systems to an Existing Fedora Btrfs Installation
+
+Select **Add systems to existing Fedora Btrfs** in the GUI, or run the CLI with:
+
+```bash
+sudo ./multi_distro_installer.py --add-to-existing
+```
+
+This mode supports Fedora, Debian, and Alpine; it detects Fedora's EFI, `/boot`, and Btrfs partitions (including this installer's `MULTIBOOT_POOL` layout) and adds new Btrfs subvolumes without formatting or moving existing partitions. The Btrfs partition is extended only when it is unmounted and directly adjacent unallocated space follows it; otherwise the existing filesystem is used as-is. Existing data and subvolumes are preserved. Fedora targets may add or update kernel files on the shared `/boot` partition. The installer adds a rEFInd menu entry while retaining installer-managed entries. Existing system IDs are rejected rather than overwritten. Android is not available in this mode because it requires new GPT partitions.
+
 ### 2. WSL2 Multi-Distro Installation
 
 Run from an elevated Windows PowerShell or terminal with WSL2 and Hyper-V PowerShell tools enabled:
@@ -183,7 +193,7 @@ python -m pip install ".[gui]"
 python -m gui.app
 ```
 
-The GUI uses `pkexec` for privileged Linux actions and an OS-aware navigation set: fresh install/maintenance/KVM on Linux, and WSL/WSA on Windows.
+The GUI uses `pkexec` for privileged Linux actions and an OS-aware navigation set: fresh or additive Fedora-Btrfs installs/maintenance/KVM on Linux, and WSL/WSA on Windows.
 
 Launch the GUI from the installer CLI with:
 
