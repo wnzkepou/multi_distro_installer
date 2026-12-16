@@ -640,6 +640,57 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("Could not add the Flathub remote", output.getvalue())
         self.assertEqual(chroot_run.call_args.kwargs, {"check": False})
 
+    def test_debian_bootstrap_creates_grub_config_directory(self):
+        distro = installer.DISTROS["3"]
+        arch = {
+            "efi_suffix": "x64",
+            "family": "amd64",
+            "debian_arch": "amd64",
+            "debian_qemu_pkg": "qemu-system-x86",
+            "debian_efi_pkg": "grub-efi-amd64",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / distro["id"]
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(installer, "MOUNT_ROOT", Path(temp_dir)))
+                stack.enter_context(patch.object(installer, "get_arch_spec", return_value=arch))
+                stack.enter_context(
+                    patch.object(installer, "prepare_target_package_cache", return_value=Path(temp_dir) / "cache")
+                )
+                stack.enter_context(patch.object(installer, "run"))
+                stack.enter_context(patch.object(installer, "apply_debian_overlay"))
+                stack.enter_context(patch.object(installer, "chroot_env", return_value=nullcontext()))
+                stack.enter_context(patch.object(installer, "available_debian_packages", return_value=[]))
+                for helper in (
+                    "chroot_run",
+                    "create_distro_swapfile",
+                    "provision_virtio_win_iso",
+                    "enable_debian_mozilla_repository",
+                    "replace_debian_firefox_esr",
+                    "configure_snapd",
+                    "configure_flathub",
+                    "configure_font_substitutions",
+                    "generate_fstab",
+                    "configure_post_chroot",
+                    "configure_distrobox",
+                    "get_distro_boot_entry",
+                ):
+                    stack.enter_context(patch.object(installer, helper))
+
+                installer._bootstrap_distro(
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    distro,
+                    {"username": "dev"},
+                    {},
+                    installer.FONT_POLICY_ALTERNATIVES,
+                    False,
+                    False,
+                )
+
+            self.assertTrue((target / "boot" / "grub").is_dir())
+
     def test_fedora_bootstrap_installs_rpmfusion_repositories(self):
         distro = next(item for item in installer.DISTROS.values() if item["type"] == "fedora")
         packages = [

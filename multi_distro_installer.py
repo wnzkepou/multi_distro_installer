@@ -3298,6 +3298,7 @@ def _bootstrap_distro(
             ]
         )
         apply_debian_overlay(target)
+        (target / "boot" / "grub").mkdir(parents=True, exist_ok=True)
         apt_cache = deb_cache / "apt"
         apt_archives = apt_cache / "archives"
         apt_lists = apt_cache / "lists"
