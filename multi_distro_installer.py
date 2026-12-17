@@ -2077,6 +2077,14 @@ def configure_gpu_group_access(target: Path, username: str):
     chroot_run(target, ["usermod", "-aG", "video,render", username])
 
 
+def configure_libvirt_images_access(target: Path, username: str) -> None:
+    images_dir = target / "var" / "lib" / "libvirt" / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    chroot_run(target, ["chown", "root:libvirt", "/var/lib/libvirt/images"], check=False)
+    chroot_run(target, ["chmod", "2775", "/var/lib/libvirt/images"], check=False)
+    chroot_run(target, ["usermod", "-aG", "libvirt", username], check=False)
+
+
 def configure_alpine_amdgpu(target: Path):
     modules_load_dir = target / "etc" / "modules-load.d"
     modules_load_dir.mkdir(parents=True, exist_ok=True)
@@ -3025,6 +3033,7 @@ def configure_post_chroot(
             )
             configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
+            configure_libvirt_images_access(target, uname)
             configure_alpine_openrc_services(target, distro, uname)
             sudoers_dropin = target / "etc" / "sudoers.d" / "10-wheel"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
@@ -3112,7 +3121,7 @@ def configure_post_chroot(
     os.chown(projects_dir, int(uid), int(gid))
     libvirt_dir = target / "var" / "lib" / "libvirt" / "images"
     libvirt_dir.mkdir(parents=True, exist_ok=True)
-    libvirt_dir.chmod(0o775)
+    libvirt_dir.chmod(0o2775)
     user_proj_link = target / "home" / uname / "Projects"
     if not user_proj_link.exists():
         os.symlink("/srv/projects", user_proj_link)

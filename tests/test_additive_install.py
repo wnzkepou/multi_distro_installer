@@ -105,6 +105,25 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn(["rc-update", "add", "dbus", "default"], commands)
         self.assertIn(["usermod", "-aG", "seat", "dev"], commands)
 
+    def test_alpine_libvirt_images_have_group_access(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+
+            with patch.object(installer, "chroot_run") as chroot_run:
+                installer.configure_libvirt_images_access(target, "dev")
+
+            commands = [call.args[1] for call in chroot_run.call_args_list]
+            self.assertIn(
+                ["chown", "root:libvirt", "/var/lib/libvirt/images"],
+                commands,
+            )
+            self.assertIn(
+                ["chmod", "2775", "/var/lib/libvirt/images"],
+                commands,
+            )
+            self.assertIn(["usermod", "-aG", "libvirt", "dev"], commands)
+            self.assertTrue((target / "var" / "lib" / "libvirt" / "images").is_dir())
+
     def test_alpine_sway_configures_tty1_autologin_and_profile_start(self):
         distro = installer.DISTROS["6"]
         with tempfile.TemporaryDirectory() as temp_dir:
