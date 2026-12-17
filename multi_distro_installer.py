@@ -2077,6 +2077,51 @@ def configure_gpu_group_access(target: Path, username: str):
     chroot_run(target, ["usermod", "-aG", "video,render", username])
 
 
+def ensure_initial_user_uid_database(
+    target: Path,
+    username: str,
+    uid: int,
+    gid: int,
+) -> None:
+    passwd_path = target / "etc" / "passwd"
+    group_path = target / "etc" / "group"
+
+    passwd_lines = passwd_path.read_text(encoding="utf-8").splitlines() if passwd_path.is_file() else []
+    updated_passwd: list[str] = []
+    found_user = False
+    for line in passwd_lines:
+        fields = line.split(":")
+        if fields and fields[0] == username:
+            fields = [
+                username,
+                "x",
+                str(uid),
+                str(gid),
+                "",
+                f"/home/{username}",
+                "/bin/bash",
+            ]
+            found_user = True
+        updated_passwd.append(":".join(fields))
+    if not found_user:
+        updated_passwd.append(f"{username}:x:{uid}:{gid}::/home/{username}:/bin/bash")
+    passwd_path.write_text("\n".join(updated_passwd).rstrip() + "\n", encoding="utf-8")
+    (target / "home" / username).mkdir(parents=True, exist_ok=True)
+
+    group_lines = group_path.read_text(encoding="utf-8").splitlines() if group_path.is_file() else []
+    updated_group: list[str] = []
+    found_group = False
+    for line in group_lines:
+        fields = line.split(":")
+        if fields and fields[0] == username:
+            fields = [username, "x", str(gid), ""]
+            found_group = True
+        updated_group.append(":".join(fields))
+    if not found_group:
+        updated_group.append(f"{username}:x:{gid}:")
+    group_path.write_text("\n".join(updated_group).rstrip() + "\n", encoding="utf-8")
+
+
 def configure_libvirt_images_access(target: Path, username: str) -> None:
     images_dir = target / "var" / "lib" / "libvirt" / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
@@ -2977,7 +3022,9 @@ def configure_post_chroot(
             chroot_run(
                 target,
                 ["useradd", "-m", "-u", uid, "-g", gid, "-G", f"{admin_group},libvirt,kvm", "-s", "/bin/bash", uname],
+                check=False,
             )
+            ensure_initial_user_uid_database(target, uname, int(uid), int(gid))
             configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
             configure_desktop_pinned_terminal(target, distro, uname)

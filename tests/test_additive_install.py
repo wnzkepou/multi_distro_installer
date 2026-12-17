@@ -14,6 +14,23 @@ import multiboot_maint
 
 
 class AdditiveInstallTests(unittest.TestCase):
+    def test_initial_fedora_user_database_resolves_uid_1000(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            (target / "etc").mkdir()
+            (target / "etc" / "passwd").write_text(
+                "root:x:0:0:root:/root:/bin/bash\n"
+            )
+            (target / "etc" / "group").write_text("root:x:0:\n")
+
+            installer.ensure_initial_user_uid_database(target, "alesh", 1000, 1000)
+
+            passwd = (target / "etc" / "passwd").read_text()
+            group = (target / "etc" / "group").read_text()
+            self.assertIn("alesh:x:1000:1000::/home/alesh:/bin/bash", passwd)
+            self.assertIn("alesh:x:1000:", group)
+            self.assertTrue((target / "home" / "alesh").is_dir())
+
     def test_refind_partial_setup_requires_matching_mok_marker(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             refind_dir = Path(temp_dir) / "EFI" / "refind"
