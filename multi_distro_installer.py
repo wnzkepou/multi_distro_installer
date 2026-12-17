@@ -2819,6 +2819,98 @@ def configure_alpine_xfce_autologin(target: Path, distro: DistroConfig, username
     dmrc.write_text("[Desktop]\nSession=xfce\n")
 
 
+def configure_desktop_pinned_terminal(target: Path, distro: DistroConfig, username: str) -> None:
+    did = distro["id"]
+    home = target / "home" / username
+
+    if did in ("fedora_gnome", "debian_gnome"):
+        profile_dir = target / "etc" / "dconf" / "profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        profile = profile_dir / "user"
+        existing_profile = profile.read_text() if profile.exists() else ""
+        required_profile = "user-db:user\nsystem-db:local\n"
+        if existing_profile != required_profile:
+            profile.write_text(required_profile)
+
+        db_dir = target / "etc" / "dconf" / "db" / "local.d"
+        db_dir.mkdir(parents=True, exist_ok=True)
+        (db_dir / "00-multiboot-desktop-pins").write_text(
+            "[org/gnome/shell]\n"
+            "favorite-apps=['org.gnome.Terminal.desktop']\n"
+        )
+        chroot_run(target, ["dconf", "update"], check=False)
+
+        return
+
+    if did in ("fedora_kde", "debian_kde"):
+        config_dir = home / ".config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        applet_config = config_dir / "plasma-org.kde.plasma.desktop-appletsrc"
+        text = applet_config.read_text() if applet_config.exists() else ""
+
+        lines = text.splitlines()
+        launcher_line = "launchers=applications:org.kde.konsole.desktop"
+        found_taskmanager = False
+        in_general = False
+        updated_lines: list[str] = []
+
+        for line in lines:
+            stripped = line.strip()
+            if stripped == "plugin=org.kde.plasma.taskmanager":
+                found_taskmanager = True
+            elif found_taskmanager and stripped.startswith("[") and "[Configuration][General]" in stripped:
+                in_general = True
+            elif stripped.startswith("[") and stripped != "[Containments]":
+                if in_general:
+                    in_general = False
+
+            if in_general and stripped.startswith("launchers="):
+                updated_lines.append(launcher_line)
+                in_general = False
+            else:
+                updated_lines.append(line)
+
+        if found_taskmanager and launcher_line not in updated_lines:
+            for index, line in enumerate(updated_lines):
+                if "[Configuration][General]" in line:
+                    updated_lines.insert(index + 1, launcher_line)
+                    break
+
+        if not found_taskmanager:
+            updated_lines.append("[Containments][1][Applets][99]")
+            updated_lines.append("plugin=org.kde.plasma.taskmanager")
+            updated_lines.append("[Containments][1][Applets][99][Configuration][General]")
+            updated_lines.append(launcher_line)
+
+        applet_config.write_text("\n".join(updated_lines).rstrip() + "\n")
+
+        autostart_dir = config_dir / "autostart"
+        autostart_dir.mkdir(parents=True, exist_ok=True)
+        pin_script = autostart_dir / "multiboot-pin-konsole.sh"
+        pin_script.write_text(
+            "#!/bin/sh\n"
+            'qdbus_bin="$(command -v qdbus6 || command -v qdbus || true)"\n'
+            '[ -n "$qdbus_bin" ] || exit 0\n'
+            "attempt=0\n"
+            "while [ \"$attempt\" -lt 20 ]; do\n"
+            "  script='var panels=panels(); for (var i=0;i<panels.length;i++){var t=panels[i].widgets(\"org.kde.plasma.taskmanager\"); for (var j=0;j<t.length;j++){t[j].currentConfigGroup=[\"General\"]; t[j].writeConfig(\"launchers\", \"applications:org.kde.konsole.desktop\")}}'\n"
+            '  "$qdbus_bin" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$script" >/dev/null 2>&1 && exit 0\n'
+            "  sleep 1\n"
+            "  attempt=$((attempt + 1))\n"
+            "done\n"
+        )
+        pin_script.chmod(0o755)
+        desktop_file = autostart_dir / "multiboot-pin-konsole.desktop"
+        desktop_file.write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Pin Konsole\n"
+            f"Exec={pin_script}\n"
+            "X-KDE-AutostartScript=true\n"
+            "OnlyShowIn=KDE;\n"
+        )
+
+
 def display_manager_is_preset(target: Path) -> bool:
     display_manager_link = target / "etc" / "systemd" / "system" / "display-manager.service"
     if not display_manager_link.is_symlink():
@@ -2880,6 +2972,7 @@ def configure_post_chroot(
             )
             configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
+            configure_desktop_pinned_terminal(target, distro, uname)
             sudoers_dropin = target / "etc" / "sudoers.d" / f"10-{admin_group}"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
             sudoers_dropin.write_text(f"%{admin_group} ALL=(ALL:ALL) ALL\n")

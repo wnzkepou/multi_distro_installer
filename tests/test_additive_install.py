@@ -153,6 +153,40 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn(["rc-update", "add", "elogind", "default"], commands)
             self.assertIn(["rc-update", "add", "lightdm", "default"], commands)
 
+    def test_gnome_desktop_pins_terminal_through_dconf(self):
+        for distro_id in ("2", "3"):
+            with tempfile.TemporaryDirectory() as temp_dir:
+                target = Path(temp_dir)
+                installer.configure_desktop_pinned_terminal(
+                    target,
+                    installer.DISTROS[distro_id],
+                    "dev",
+                )
+
+                profile = (target / "etc" / "dconf" / "profile" / "user").read_text()
+                self.assertIn("user-db:user", profile)
+                self.assertIn("system-db:local", profile)
+                pin_db = (
+                    target / "etc" / "dconf" / "db" / "local.d" / "00-multiboot-desktop-pins"
+                ).read_text()
+                self.assertIn("favorite-apps=['org.gnome.Terminal.desktop']", pin_db)
+
+    def test_kde_desktop_pins_konsole_and_install_autostart_fallback(self):
+        for distro_id in ("1", "4"):
+            with tempfile.TemporaryDirectory() as temp_dir:
+                target = Path(temp_dir)
+                installer.configure_desktop_pinned_terminal(
+                    target,
+                    installer.DISTROS[distro_id],
+                    "dev",
+                )
+
+                autostart = target / "home" / "dev" / ".config" / "autostart"
+                script = autostart / "multiboot-pin-konsole.sh"
+                self.assertIn("org.kde.konsole.desktop", script.read_text())
+                desktop = (autostart / "multiboot-pin-konsole.desktop").read_text()
+                self.assertIn("OnlyShowIn=KDE;", desktop)
+
     def test_display_manager_package_preset_is_respected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
