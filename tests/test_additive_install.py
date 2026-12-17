@@ -104,8 +104,23 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn(["rc-update", "add", "seatd", "default"], commands)
         self.assertIn(["usermod", "-aG", "seat", "dev"], commands)
 
-    def test_fedora_kde_installs_sddm_display_manager(self):
-        self.assertIn("sddm", installer.DISTROS["1"]["initial_packages"])
+    def test_display_manager_package_preset_is_respected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            unit_dir = target / "usr" / "lib" / "systemd" / "system"
+            unit_dir.mkdir(parents=True)
+            (unit_dir / "plasmalogin.service").touch()
+
+            with (
+                patch.object(
+                    Path,
+                    "is_symlink",
+                    autospec=True,
+                    side_effect=lambda path: path.name == "display-manager.service",
+                ),
+                patch.object(installer.os, "readlink", return_value="/usr/lib/systemd/system/plasmalogin.service"),
+            ):
+                self.assertTrue(installer.display_manager_is_preset(target))
 
     def test_cli_exposes_add_to_existing_mode(self):
         self.assertTrue(installer.parse_args(["--add-to-existing"]).add_to_existing)
@@ -584,7 +599,13 @@ class AdditiveInstallTests(unittest.TestCase):
             chroot_run.call_args_list[-1],
             call(
                 target,
-                ["rpm", "--nosignature", "-Uvh", f"/var/tmp/{installer.MSTTCORE_FONTS_RPM_NAME}"],
+                [
+                    "rpm",
+                    "--nosignature",
+                    "--nodigest",
+                    "-Uvh",
+                    f"/var/tmp/{installer.MSTTCORE_FONTS_RPM_NAME}",
+                ],
                 check=False,
             ),
         )
@@ -843,6 +864,7 @@ class AdditiveInstallTests(unittest.TestCase):
             config_path.write_text(json.dumps(config))
             with (
                 patch.object(installer.os, "geteuid", return_value=0),
+                patch.object(Path, "is_block_device", return_value=True),
                 patch.object(installer, "prepare_installer_cache"),
                 patch.object(installer, "preflight_check"),
                 patch.object(

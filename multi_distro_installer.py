@@ -511,7 +511,7 @@ def install_fedora_microsoft_fonts(target: Path, rpm_cache_path: Path):
         # The verified SHA-256 pins this third-party RPM without trusting an external signing key.
         result = chroot_run(
             target,
-            ["rpm", "--nosignature", "-Uvh", f"/var/tmp/{MSTTCORE_FONTS_RPM_NAME}"],
+            ["rpm", "--nosignature", "--nodigest", "-Uvh", f"/var/tmp/{MSTTCORE_FONTS_RPM_NAME}"],
             check=False,
         )
         if result.returncode != 0:
@@ -2754,6 +2754,14 @@ def configure_alpine_openrc_services(target: Path, distro: DistroConfig, usernam
         chroot_run(target, ["rc-update", "add", "seatd", "default"])
 
 
+def display_manager_is_preset(target: Path) -> bool:
+    display_manager_link = target / "etc" / "systemd" / "system" / "display-manager.service"
+    if not display_manager_link.is_symlink():
+        return False
+    unit_name = Path(os.readlink(display_manager_link)).name
+    return unit_name.endswith(".service") and (target / "usr" / "lib" / "systemd" / "system" / unit_name).is_file()
+
+
 def configure_post_chroot(
     target: Path,
     p_btrfs: str,
@@ -2812,7 +2820,11 @@ def configure_post_chroot(
             sudoers_dropin.write_text(f"%{admin_group} ALL=(ALL:ALL) ALL\n")
             sudoers_dropin.chmod(0o440)
             # Debian's gdm3 package selects display-manager.service via debconf; its unit is static.
-            if distro["dm"] and not (dtype == "debian" and distro["dm"] == "gdm3"):
+            if (
+                distro["dm"]
+                and not (dtype == "debian" and distro["dm"] == "gdm3")
+                and not display_manager_is_preset(target)
+            ):
                 chroot_run(target, ["systemctl", "enable", distro["dm"]], check=False)
             chroot_run(target, ["systemctl", "enable", "libvirtd"], check=False)
             if dtype == "fedora":
