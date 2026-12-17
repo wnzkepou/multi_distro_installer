@@ -890,6 +890,8 @@ class AdditiveInstallTests(unittest.TestCase):
         base_dnf_command = next(call.args[0] for call in run.call_args_list if call.args[0][0] == "dnf")
         for package in packages:
             self.assertNotIn(package, base_dnf_command)
+        self.assertIn("polkit", base_dnf_command)
+        self.assertIn("polkit-pkla-compat", base_dnf_command)
 
     def test_fedora_starship_binary_is_verified_and_installed_atomically(self):
         archive_buffer = io.BytesIO()

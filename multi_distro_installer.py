@@ -3489,6 +3489,8 @@ def _bootstrap_distro(
                 "chrony",
                 "bash-completion",
                 "PackageKit-command-not-found",
+                "polkit",
+                "polkit-pkla-compat",
                 "fontconfig",
                 "google-carlito-fonts",
                 "google-crosextra-caladea-fonts",
