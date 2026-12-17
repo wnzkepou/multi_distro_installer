@@ -2749,9 +2749,74 @@ def configure_alpine_openrc_services(target: Path, distro: DistroConfig, usernam
 
     chroot_run(target, ["rc-update", "add", "udev", "boot"], check=False)
     chroot_run(target, ["rc-update", "add", "udev-trigger", "boot"], check=False)
+    if distro["id"] == "alpine_xfce":
+        chroot_run(target, ["rc-update", "add", "dbus", "default"], check=False)
+        chroot_run(target, ["rc-update", "add", "elogind", "default"], check=False)
+        chroot_run(target, ["rc-update", "add", "lightdm", "default"], check=False)
     if distro["id"] == "alpine_sway":
         chroot_run(target, ["usermod", "-aG", "seat", username], check=False)
         chroot_run(target, ["rc-update", "add", "seatd", "default"])
+        chroot_run(target, ["rc-update", "add", "dbus", "default"], check=False)
+
+
+def configure_alpine_sway_autologin(target: Path, distro: DistroConfig, username: str) -> None:
+    if distro["id"] != "alpine_sway":
+        return
+
+    autologin = target / "usr" / "local" / "sbin" / "alpine-sway-autologin"
+    autologin.parent.mkdir(parents=True, exist_ok=True)
+    autologin.write_text(f"#!/bin/sh\nexec /bin/login -f {username}\n")
+    autologin.chmod(0o755)
+
+    inittab = target / "etc" / "inittab"
+    if inittab.exists():
+        lines = inittab.read_text().splitlines()
+        lines = [
+            "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/alpine-sway-autologin 38400 tty1"
+            if line.strip().startswith("tty1:")
+            else line
+            for line in lines
+        ]
+        if not any(line.strip().startswith("tty1:") for line in lines):
+            lines.append(
+                "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/alpine-sway-autologin 38400 tty1"
+            )
+        inittab.write_text("\n".join(lines).rstrip() + "\n")
+
+    profile = target / "home" / username / ".profile"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    existing = profile.read_text() if profile.exists() else ""
+    marker = "# multi-distro-installer: start sway on tty1"
+    if marker not in existing:
+        startup = (
+            f"\n{marker}\n"
+            'if [ "$(tty)" = "/dev/tty1" ] && [ -z "${WAYLAND_DISPLAY:-}" ] '
+            '&& command -v sway >/dev/null 2>&1; then\n'
+            "    exec dbus-run-session sway\n"
+            "fi\n"
+        )
+        profile.write_text(existing.rstrip() + startup)
+
+
+def configure_alpine_xfce_autologin(target: Path, distro: DistroConfig, username: str) -> None:
+    if distro["id"] != "alpine_xfce":
+        return
+
+    lightdm_dir = target / "etc" / "lightdm"
+    lightdm_dir.mkdir(parents=True, exist_ok=True)
+    conf_dir = lightdm_dir / "lightdm.conf.d"
+    conf_dir.mkdir(parents=True, exist_ok=True)
+    (conf_dir / "10-multiboot.conf").write_text(
+        "[Seat:*]\n"
+        f"autologin-user={username}\n"
+        "autologin-session=xfce\n"
+        "user-session=xfce\n"
+        "greeter-hide-users=false\n"
+    )
+
+    dmrc = target / "home" / username / ".dmrc"
+    dmrc.parent.mkdir(parents=True, exist_ok=True)
+    dmrc.write_text("[Desktop]\nSession=xfce\n")
 
 
 def display_manager_is_preset(target: Path) -> bool:
@@ -2903,6 +2968,8 @@ def configure_post_chroot(
                 "i8042\nserio\nserio_raw\nusbhid\nhid_generic\nhv_vmbus\nhid_hyperv\n"
             )
             configure_alpine_amdgpu(target)
+            configure_alpine_sway_autologin(target, distro, uname)
+            configure_alpine_xfce_autologin(target, distro, uname)
 
             xorg_dir = target / "etc" / "X11" / "xorg.conf.d"
             xorg_dir.mkdir(parents=True, exist_ok=True)

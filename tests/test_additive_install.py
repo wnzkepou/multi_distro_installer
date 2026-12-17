@@ -102,7 +102,56 @@ class AdditiveInstallTests(unittest.TestCase):
 
         commands = [call.args[1] for call in chroot_run.call_args_list]
         self.assertIn(["rc-update", "add", "seatd", "default"], commands)
+        self.assertIn(["rc-update", "add", "dbus", "default"], commands)
         self.assertIn(["usermod", "-aG", "seat", "dev"], commands)
+
+    def test_alpine_sway_configures_tty1_autologin_and_profile_start(self):
+        distro = installer.DISTROS["6"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            (target / "etc").mkdir()
+            (target / "etc" / "inittab").write_text("tty1::respawn:/sbin/getty 38400 tty1\n")
+
+            installer.configure_alpine_sway_autologin(target, distro, "dev")
+
+            inittab = (target / "etc" / "inittab").read_text()
+            self.assertIn("alpine-sway-autologin", inittab)
+            autologin = target / "usr" / "local" / "sbin" / "alpine-sway-autologin"
+            self.assertEqual(autologin.read_text(), "#!/bin/sh\nexec /bin/login -f dev\n")
+            profile = (target / "home" / "dev" / ".profile").read_text()
+            self.assertIn('exec dbus-run-session sway', profile)
+
+    def test_alpine_xfce_configures_lightdm_autologin(self):
+        distro = installer.DISTROS["5"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+
+            installer.configure_alpine_xfce_autologin(target, distro, "dev")
+
+            lightdm_conf = (
+                target / "etc" / "lightdm" / "lightdm.conf.d" / "10-multiboot.conf"
+            ).read_text()
+            self.assertIn("autologin-user=dev", lightdm_conf)
+            self.assertIn("autologin-session=xfce", lightdm_conf)
+            self.assertIn("user-session=xfce", lightdm_conf)
+            dmrc = (target / "home" / "dev" / ".dmrc").read_text()
+            self.assertIn("Session=xfce", dmrc)
+
+    def test_alpine_xfce_openrc_enables_lightdm_and_session_dependencies(self):
+        distro = installer.DISTROS["5"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
+            keymap.parent.mkdir(parents=True)
+            keymap.touch()
+
+            with patch.object(installer, "chroot_run") as chroot_run:
+                installer.configure_alpine_openrc_services(target, distro, "dev")
+
+            commands = [call.args[1] for call in chroot_run.call_args_list]
+            self.assertIn(["rc-update", "add", "dbus", "default"], commands)
+            self.assertIn(["rc-update", "add", "elogind", "default"], commands)
+            self.assertIn(["rc-update", "add", "lightdm", "default"], commands)
 
     def test_display_manager_package_preset_is_respected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
