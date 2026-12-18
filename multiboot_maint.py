@@ -1239,6 +1239,63 @@ def enable_firefox_h264():
         print(f"Firefox H.264 codec support configured for {os_id}.")
 
 
+def install_amdgpu_support():
+    distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
+    targets = [
+        (os_id, POOL_MNT / os_id / "@", distro_by_id[os_id]["type"])
+        for os_id in list_installed_os_folders()
+        if os_id in distro_by_id
+        and distro_by_id[os_id]["type"] in ("fedora", "debian", "alpine")
+    ]
+    if not targets:
+        print("No supported installed Linux systems found.")
+        return
+
+    for os_id, root_dir, distro_type in targets:
+        print(f"Installing or repairing AMDGPU display support for {os_id}...")
+        with installer.chroot_env(root_dir, mount_run=False, mount_efivars=False):
+            if distro_type == "fedora":
+                installer.chroot_run(
+                    root_dir,
+                    [
+                        "dnf",
+                        "-y",
+                        "--skip-broken",
+                        "install",
+                        *installer.FEDORA_AMD_GPU_PACKAGES,
+                    ],
+                )
+            elif distro_type == "debian":
+                installer.chroot_run(root_dir, ["apt-get", "update"])
+                packages = installer.available_debian_packages(
+                    root_dir,
+                    installer.DEBIAN_AMD_GPU_PACKAGES,
+                )
+                if packages:
+                    installer.chroot_run(
+                        root_dir,
+                        [
+                            "env",
+                            "DEBIAN_FRONTEND=noninteractive",
+                            "apt-get",
+                            "install",
+                            "-y",
+                            *packages,
+                        ],
+                    )
+            else:
+                installer.enable_alpine_community_repositories(root_dir)
+                installer.chroot_run(root_dir, ["apk", "update"])
+                packages = installer.available_alpine_packages(
+                    root_dir,
+                    installer.ALPINE_AMD_GPU_PACKAGES,
+                )
+                if packages:
+                    installer.chroot_run(root_dir, ["/sbin/apk", "add", *packages])
+            installer.configure_amdgpu_support(root_dir, distro_type)
+        print(f"AMDGPU display support configured for {os_id}.")
+
+
 def install_nouveau_support():
     distro_by_id = {distro["id"]: distro for distro in installer.DISTROS.values()}
     targets = [
@@ -1413,10 +1470,11 @@ def main():
             print("  [15] Install / Reinstall Android from an image or OTA ZIP")
             print("  [16] Wipe Android and reclaim its disk space")
             print("  [17] Install / repair Nouveau display support")
-            print("  [18] Exit")
+            print("  [18] Install / repair AMDGPU display support")
+            print("  [19] Exit")
 
             choice = input("Select action: ").strip()
-            if choice == "18":
+            if choice == "19":
                 break
             if not run_maintenance_action(choice, p_efi, p_boot, p_btrfs):
                 print("Invalid choice.")
@@ -1426,7 +1484,7 @@ def main():
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Manage an existing multi-distro installation")
-    parser.add_argument("--action", choices=[str(number) for number in range(1, 19)])
+    parser.add_argument("--action", choices=[str(number) for number in range(1, 20)])
     return parser.parse_args()
 
 
@@ -1449,6 +1507,7 @@ def run_maintenance_action(choice: str, p_efi: str, p_boot: str, p_btrfs: str) -
         "15": lambda: install_or_reinstall_android(p_efi, p_btrfs),
         "16": lambda: wipe_android(p_efi, p_btrfs),
         "17": install_nouveau_support,
+        "18": install_amdgpu_support,
     }
     action = actions.get(choice)
     if action is None:

@@ -2148,6 +2148,32 @@ def configure_alpine_amdgpu(target: Path):
     chroot_run(target, ["rc-update", "add", "modules", "boot"])
 
 
+def configure_amdgpu_support(target: Path, distro_type: str) -> None:
+    modules_load_dir = target / "etc" / "modules-load.d"
+    modprobe_dir = target / "etc" / "modprobe.d"
+    modules_load_dir.mkdir(parents=True, exist_ok=True)
+    modprobe_dir.mkdir(parents=True, exist_ok=True)
+    (modules_load_dir / "amdgpu.conf").write_text("amdgpu\n", encoding="utf-8")
+    (modprobe_dir / "amdgpu.conf").write_text("options amdgpu modeset=1\n", encoding="utf-8")
+
+    if distro_type == "fedora":
+        chroot_run(target, ["dracut", "--regenerate-all", "--force"], check=False)
+    elif distro_type == "debian":
+        chroot_run(target, ["update-initramfs", "-u", "-k", "all"], check=False)
+    elif distro_type == "alpine":
+        chroot_run(target, ["rc-update", "add", "modules", "boot"], check=False)
+        chroot_run(
+            target,
+            [
+                "sh",
+                "-c",
+                'set -e; kver="$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1)"; '
+                'test -n "$kver"; mkinitfs -o /boot/initramfs-lts "$kver"',
+            ],
+            check=False,
+        )
+
+
 def configure_nouveau_support(target: Path, distro_type: str) -> None:
     modules_load_dir = target / "etc" / "modules-load.d"
     modprobe_dir = target / "etc" / "modprobe.d"
@@ -3546,6 +3572,7 @@ def _bootstrap_distro(
             install_fedora_starship(target, arch["fedora_arch"])
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
+            configure_amdgpu_support(target, "fedora")
             configure_nouveau_support(target, "fedora")
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], rpmfusion_release, cache_arg)
             enable_fedora_firefox_h264(target)
@@ -3650,6 +3677,7 @@ def _bootstrap_distro(
                     *distro.get("initial_packages", []),
                 ],
             )
+            configure_amdgpu_support(target, "debian")
             configure_nouveau_support(target, "debian")
             replace_debian_firefox_esr(target)
     elif distro["type"] == "alpine":
@@ -3730,6 +3758,7 @@ def _bootstrap_distro(
                     *distro["desktop"].split(),
                 ],
             )
+            configure_amdgpu_support(target, "alpine")
             configure_nouveau_support(target, "alpine")
             mkinitfs_conf = target / "etc" / "mkinitfs" / "mkinitfs.conf"
             if mkinitfs_conf.is_file():
