@@ -85,6 +85,31 @@ class AdditiveInstallTests(unittest.TestCase):
 
         self.assertEqual(available, ["mesa-vulkan-ati"])
 
+    def test_nouveau_support_configuration_writes_module_settings(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            with patch.object(installer, "chroot_run") as chroot_run:
+                installer.configure_nouveau_support(target, "fedora")
+
+            self.assertEqual(
+                (target / "etc" / "modules-load.d" / "nouveau.conf").read_text(),
+                "nouveau\n",
+            )
+            self.assertEqual(
+                (target / "etc" / "modprobe.d" / "nouveau.conf").read_text(),
+                "options nouveau modeset=1\n",
+            )
+            chroot_run.assert_called_once_with(
+                target,
+                ["dracut", "--regenerate-all", "--force"],
+                check=False,
+            )
+
+    def test_distro_nouveau_package_lists_cover_supported_families(self):
+        self.assertIn("xorg-x11-drv-nouveau", installer.FEDORA_NOUVEAU_GPU_PACKAGES)
+        self.assertIn("xserver-xorg-video-nouveau", installer.DEBIAN_NOUVEAU_GPU_PACKAGES)
+        self.assertIn("xf86-video-nouveau", installer.ALPINE_NOUVEAU_GPU_PACKAGES)
+
     def test_alpine_openrc_setup_uses_noninteractive_loadkmap_service(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)

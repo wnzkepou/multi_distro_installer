@@ -66,6 +66,9 @@ FEDORA_AMD_GPU_PACKAGES = (
     "mesa-va-drivers",
     "mesa-vulkan-drivers",
 )
+FEDORA_NOUVEAU_GPU_PACKAGES = (
+    "xorg-x11-drv-nouveau",
+)
 FEDORA_ROCM_PACKAGES = ("rocm",)
 FEDORA_ROCM_DEV_PACKAGES = ("rocm-devel",)
 DEBIAN_AMD_GPU_PACKAGES = (
@@ -74,6 +77,9 @@ DEBIAN_AMD_GPU_PACKAGES = (
     "libgl1-mesa-dri",
     "mesa-va-drivers",
     "mesa-vulkan-drivers",
+)
+DEBIAN_NOUVEAU_GPU_PACKAGES = (
+    "xserver-xorg-video-nouveau",
 )
 DEBIAN_ROCM_PACKAGES = (
     "libamdhip64-5",
@@ -97,6 +103,10 @@ ALPINE_AMD_GPU_PACKAGES = (
     "mesa-dri-gallium",
     "mesa-va-gallium",
     "mesa-vulkan-ati",
+)
+ALPINE_NOUVEAU_GPU_PACKAGES = (
+    "xf86-video-nouveau",
+    "linux-firmware-nvidia",
 )
 ALPINE_ROCM_PACKAGES = (
     "libamdhip64",
@@ -553,11 +563,12 @@ def install_fedora_amd_gpu_support(
     install_rocm_dev: bool,
 ):
     packages = list(FEDORA_AMD_GPU_PACKAGES)
+    packages.extend(FEDORA_NOUVEAU_GPU_PACKAGES)
     if install_rocm:
         packages.extend(FEDORA_ROCM_PACKAGES)
         if install_rocm_dev:
             packages.extend(FEDORA_ROCM_DEV_PACKAGES)
-    print("Installing AMD GPU graphics packages and selected ROCm packages from Fedora repositories.")
+    print("Installing AMD/Nouveau GPU graphics packages and selected ROCm packages from Fedora repositories.")
     run(
         [
             "dnf",
@@ -2137,6 +2148,31 @@ def configure_alpine_amdgpu(target: Path):
     chroot_run(target, ["rc-update", "add", "modules", "boot"])
 
 
+def configure_nouveau_support(target: Path, distro_type: str) -> None:
+    modules_load_dir = target / "etc" / "modules-load.d"
+    modprobe_dir = target / "etc" / "modprobe.d"
+    modules_load_dir.mkdir(parents=True, exist_ok=True)
+    modprobe_dir.mkdir(parents=True, exist_ok=True)
+    (modules_load_dir / "nouveau.conf").write_text("nouveau\n", encoding="utf-8")
+    (modprobe_dir / "nouveau.conf").write_text("options nouveau modeset=1\n", encoding="utf-8")
+
+    if distro_type == "fedora":
+        chroot_run(target, ["dracut", "--regenerate-all", "--force"], check=False)
+    elif distro_type == "debian":
+        chroot_run(target, ["update-initramfs", "-u", "-k", "all"], check=False)
+    elif distro_type == "alpine":
+        chroot_run(
+            target,
+            [
+                "sh",
+                "-c",
+                'set -e; kver="$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1)"; '
+                'test -n "$kver"; mkinitfs -o /boot/initramfs-lts "$kver"',
+            ],
+            check=False,
+        )
+
+
 def configure_amd64_multiarch(target: Path, distro_type: str, host_arch: str) -> bool:
     if host_arch != "amd64":
         return False
@@ -3510,6 +3546,7 @@ def _bootstrap_distro(
             install_fedora_starship(target, arch["fedora_arch"])
             ensure_fedora_zram(target, arch, cache_arg)
             install_fedora_amd_gpu_support(target, arch, cache_arg, install_rocm, install_rocm_dev)
+            configure_nouveau_support(target, "fedora")
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], rpmfusion_release, cache_arg)
             enable_fedora_firefox_h264(target)
             if font_rpm_cache_path is not None:
@@ -3550,6 +3587,9 @@ def _bootstrap_distro(
         ):
             enable_debian_mozilla_repository(target)
             debian_amd_gpu_packages = available_debian_packages(target, DEBIAN_AMD_GPU_PACKAGES)
+            debian_amd_gpu_packages.extend(
+                available_debian_packages(target, DEBIAN_NOUVEAU_GPU_PACKAGES)
+            )
             if install_rocm:
                 debian_rocm_packages: tuple[str, ...] = DEBIAN_ROCM_PACKAGES
                 if install_rocm_dev:
@@ -3610,6 +3650,7 @@ def _bootstrap_distro(
                     *distro.get("initial_packages", []),
                 ],
             )
+            configure_nouveau_support(target, "debian")
             replace_debian_firefox_esr(target)
     elif distro["type"] == "alpine":
         a_arch = arch["alpine_arch"]
@@ -3628,6 +3669,9 @@ def _bootstrap_distro(
         with chroot_env(target, [(alpine_apk_cache, target / "var" / "cache" / "apk")]):
             chroot_run(target, ["env", "TMPDIR=/var/tmp", "/sbin/apk", "update"])
             alpine_amd_gpu_packages = available_alpine_packages(target, ALPINE_AMD_GPU_PACKAGES)
+            alpine_amd_gpu_packages.extend(
+                available_alpine_packages(target, ALPINE_NOUVEAU_GPU_PACKAGES)
+            )
             if install_rocm:
                 alpine_rocm_packages: tuple[str, ...] = ALPINE_ROCM_PACKAGES
                 if install_rocm_dev:
@@ -3686,6 +3730,7 @@ def _bootstrap_distro(
                     *distro["desktop"].split(),
                 ],
             )
+            configure_nouveau_support(target, "alpine")
             mkinitfs_conf = target / "etc" / "mkinitfs" / "mkinitfs.conf"
             if mkinitfs_conf.is_file():
                 conf_text = mkinitfs_conf.read_text()
