@@ -85,6 +85,23 @@ class AdditiveInstallTests(unittest.TestCase):
 
         self.assertEqual(available, ["mesa-vulkan-ati"])
 
+    def test_hyperv_support_configuration_writes_graphics_modules(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            with patch.object(installer, "chroot_run") as chroot_run:
+                installer.configure_hyperv_support(target, "fedora")
+
+            self.assertEqual(
+                (target / "etc" / "modules-load.d" / "hyperv-graphics.conf").read_text(),
+                "hv_vmbus\nhv_balloon\nhv_utils\nhv_netvsc\nhv_storvsc\n"
+                "hid_hyperv\nhyperv_drm\n",
+            )
+            commands = [call.args[1] for call in chroot_run.call_args_list]
+            self.assertIn(["dracut", "--regenerate-all", "--force"], commands)
+            self.assertTrue(
+                any(command[:3] == ["systemctl", "enable", "hv_kvp_daemon.service"] for command in commands)
+            )
+
     def test_virgl_support_configuration_writes_virtio_gpu_settings(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
@@ -143,6 +160,9 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("virglrenderer", installer.FEDORA_VIRGL_PACKAGES)
         self.assertIn("virglrenderer", installer.DEBIAN_VIRGL_PACKAGES)
         self.assertIn("virglrenderer", installer.ALPINE_VIRGL_PACKAGES)
+        self.assertIn("hyperv-daemons", installer.FEDORA_HYPERV_GPU_PACKAGES)
+        self.assertIn("hyperv-daemons", installer.DEBIAN_HYPERV_GPU_PACKAGES)
+        self.assertIn("hyperv-daemons", installer.ALPINE_HYPERV_GPU_PACKAGES)
         self.assertIn("xorg-x11-drv-nouveau", installer.FEDORA_NOUVEAU_GPU_PACKAGES)
         self.assertIn("xserver-xorg-video-nouveau", installer.DEBIAN_NOUVEAU_GPU_PACKAGES)
         self.assertIn("xf86-video-nouveau", installer.ALPINE_NOUVEAU_GPU_PACKAGES)

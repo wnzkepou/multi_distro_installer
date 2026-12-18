@@ -73,6 +73,11 @@ FEDORA_VIRGL_PACKAGES = (
     "virglrenderer",
     "spice-vdagent",
 )
+FEDORA_HYPERV_GPU_PACKAGES = (
+    "hyperv-daemons",
+    "hyperv-tools",
+    "xorg-x11-drv-fbdev",
+)
 FEDORA_ROCM_PACKAGES = ("rocm",)
 FEDORA_ROCM_DEV_PACKAGES = ("rocm-devel",)
 DEBIAN_AMD_GPU_PACKAGES = (
@@ -88,6 +93,10 @@ DEBIAN_NOUVEAU_GPU_PACKAGES = (
 DEBIAN_VIRGL_PACKAGES = (
     "virglrenderer",
     "spice-vdagent",
+)
+DEBIAN_HYPERV_GPU_PACKAGES = (
+    "hyperv-daemons",
+    "xserver-xorg-video-fbdev",
 )
 DEBIAN_ROCM_PACKAGES = (
     "libamdhip64-5",
@@ -119,6 +128,9 @@ ALPINE_NOUVEAU_GPU_PACKAGES = (
 ALPINE_VIRGL_PACKAGES = (
     "virglrenderer",
     "spice-vdagent",
+)
+ALPINE_HYPERV_GPU_PACKAGES = (
+    "hyperv-daemons",
 )
 ALPINE_ROCM_PACKAGES = (
     "libamdhip64",
@@ -577,6 +589,7 @@ def install_fedora_amd_gpu_support(
     packages = list(FEDORA_AMD_GPU_PACKAGES)
     packages.extend(FEDORA_NOUVEAU_GPU_PACKAGES)
     packages.extend(FEDORA_VIRGL_PACKAGES)
+    packages.extend(FEDORA_HYPERV_GPU_PACKAGES)
     if install_rocm:
         packages.extend(FEDORA_ROCM_PACKAGES)
         if install_rocm_dev:
@@ -2196,6 +2209,42 @@ def configure_virgl_support(target: Path) -> None:
     )
 
 
+def configure_hyperv_support(target: Path, distro_type: str) -> None:
+    modules_load_dir = target / "etc" / "modules-load.d"
+    modules_load_dir.mkdir(parents=True, exist_ok=True)
+    (modules_load_dir / "hyperv-graphics.conf").write_text(
+        "hv_vmbus\nhv_balloon\nhv_utils\nhv_netvsc\nhv_storvsc\nhid_hyperv\nhyperv_drm\n",
+        encoding="utf-8",
+    )
+
+    if distro_type == "fedora":
+        chroot_run(target, ["dracut", "--regenerate-all", "--force"], check=False)
+        chroot_run(
+            target,
+            ["systemctl", "enable", "hv_kvp_daemon.service", "hv_vss_daemon.service", "hv_fcopy_daemon.service"],
+            check=False,
+        )
+    elif distro_type == "debian":
+        chroot_run(target, ["update-initramfs", "-u", "-k", "all"], check=False)
+        chroot_run(
+            target,
+            ["systemctl", "enable", "hyperv-daemons.service", "hv-kvp-daemon.service", "hv-vss-daemon.service", "hv-fcopy-daemon.service"],
+            check=False,
+        )
+    elif distro_type == "alpine":
+        chroot_run(target, ["rc-update", "add", "modules", "boot"], check=False)
+        chroot_run(
+            target,
+            [
+                "sh",
+                "-c",
+                'set -e; kver="$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1)"; '
+                'test -n "$kver"; mkinitfs -o /boot/initramfs-lts "$kver"',
+            ],
+            check=False,
+        )
+
+
 def configure_nouveau_support(target: Path, distro_type: str) -> None:
     modules_load_dir = target / "etc" / "modules-load.d"
     modprobe_dir = target / "etc" / "modprobe.d"
@@ -3188,6 +3237,8 @@ def configure_post_chroot(
                 "hv_utils",
                 "hv_netvsc",
                 "hv_storvsc",
+                "hid_hyperv",
+                "hyperv_drm",
             ]
             module_lines = existing_mods.splitlines()
             for module_name in module_names:
@@ -3597,6 +3648,7 @@ def _bootstrap_distro(
             configure_amdgpu_support(target, "fedora")
             configure_nouveau_support(target, "fedora")
             configure_virgl_support(target)
+            configure_hyperv_support(target, "fedora")
             install_rpmfusion_appstream_data(target, arch["fedora_arch"], rpmfusion_release, cache_arg)
             enable_fedora_firefox_h264(target)
             if font_rpm_cache_path is not None:
@@ -3642,6 +3694,9 @@ def _bootstrap_distro(
             )
             debian_amd_gpu_packages.extend(
                 available_debian_packages(target, DEBIAN_VIRGL_PACKAGES)
+            )
+            debian_amd_gpu_packages.extend(
+                available_debian_packages(target, DEBIAN_HYPERV_GPU_PACKAGES)
             )
             if install_rocm:
                 debian_rocm_packages: tuple[str, ...] = DEBIAN_ROCM_PACKAGES
@@ -3706,6 +3761,7 @@ def _bootstrap_distro(
             configure_amdgpu_support(target, "debian")
             configure_nouveau_support(target, "debian")
             configure_virgl_support(target)
+            configure_hyperv_support(target, "debian")
             replace_debian_firefox_esr(target)
     elif distro["type"] == "alpine":
         a_arch = arch["alpine_arch"]
@@ -3729,6 +3785,9 @@ def _bootstrap_distro(
             )
             alpine_amd_gpu_packages.extend(
                 available_alpine_packages(target, ALPINE_VIRGL_PACKAGES)
+            )
+            alpine_amd_gpu_packages.extend(
+                available_alpine_packages(target, ALPINE_HYPERV_GPU_PACKAGES)
             )
             if install_rocm:
                 alpine_rocm_packages: tuple[str, ...] = ALPINE_ROCM_PACKAGES
@@ -3791,6 +3850,7 @@ def _bootstrap_distro(
             configure_amdgpu_support(target, "alpine")
             configure_nouveau_support(target, "alpine")
             configure_virgl_support(target)
+            configure_hyperv_support(target, "alpine")
             mkinitfs_conf = target / "etc" / "mkinitfs" / "mkinitfs.conf"
             if mkinitfs_conf.is_file():
                 conf_text = mkinitfs_conf.read_text()
