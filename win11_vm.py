@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -221,6 +222,23 @@ def _device_mountpoints(device: str) -> list[str]:
     return mountpoints
 
 
+def validate_pci_hostdev_addresses(addresses: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Validate PCI BDF values and return libvirt-compatible addresses."""
+    normalized: list[str] = []
+    pattern = re.compile(r"^(?:0000:)?([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])$")
+    for address in addresses or []:
+        match = pattern.fullmatch(address.strip())
+        if not match:
+            raise ValueError(
+                f"Invalid PCI address '{address}'. Use a BDF such as 0000:03:00.0."
+            )
+        bus, slot, function = match.groups()
+        normalized_address = f"0000:{bus.lower()}:{slot.lower()}.{function}"
+        if normalized_address not in normalized:
+            normalized.append(normalized_address)
+    return normalized
+
+
 def resolve_windows_block_device(device: str) -> dict[str, str]:
     output = subprocess.check_output(
         ["lsblk", "-J", "-b", "-o", "PATH,TYPE,FSTYPE,PKNAME,SIZE,PTTYPE,MOUNTPOINTS", device],
@@ -299,6 +317,7 @@ def provision_windows_device_vm(
     vm_name: str,
     windows_device: Path,
     windows_version: str,
+    pci_hostdevs: list[str] | tuple[str, ...] | None = None,
 ) -> bool:
     if windows_version not in WINDOWS_VERSIONS:
         raise ValueError(f"Unsupported Windows version '{windows_version}'")
@@ -328,6 +347,7 @@ def provision_windows_device_vm(
 
     ensure_libvirt_ready()
     arch = get_vm_arch_spec()
+    pci_hostdevs = validate_pci_hostdev_addresses(pci_hostdevs)
     code_fw, vars_tmpl = locate_uefi_firmware(arch["family"])
     shared_vars = LIBVIRT_IMAGES / f"{vm_name}_VARS.fd"
     if shared_vars.exists():
@@ -378,6 +398,8 @@ def provision_windows_device_vm(
         "--import",
         "--noautoconsole",
     ]
+    for pci_address in pci_hostdevs:
+        cmd.extend(["--host-device", pci_address])
 
     print(f"\n=== Importing Windows {windows_version} from {disk} as KVM Guest '{vm_name}' ===")
     try:
@@ -402,11 +424,13 @@ def provision_windows_vm(
     ram_mb: int,
     vcpus: int,
     windows_version: str = "11",
+    pci_hostdevs: list[str] | tuple[str, ...] | None = None,
 ):
     if windows_version not in WINDOWS_VERSIONS:
         raise ValueError(f"Unsupported Windows version '{windows_version}'")
 
     arch = get_vm_arch_spec()
+    pci_hostdevs = validate_pci_hostdev_addresses(pci_hostdevs)
     if not windows_iso.exists():
         sys.exit(f"Error: Windows {windows_version} ({arch['family']}) ISO not found at {windows_iso}")
 
@@ -498,6 +522,8 @@ def provision_windows_vm(
     ]
     if unattend_iso and unattend_iso.exists():
         cmd.extend(["--disk", f"path={unattend_iso},device=cdrom,bus=scsi"])
+    for pci_address in pci_hostdevs:
+        cmd.extend(["--host-device", pci_address])
 
     print(f"\n=== Provisioning Windows {windows_version} ({arch['family']}) KVM Guest '{vm_name}' ===")
     run(cmd)
@@ -535,6 +561,13 @@ def main():
         type=Path,
         help="Import an existing Windows installation from a whole GPT block device",
     )
+    parser.add_argument(
+        "--pci-hostdev",
+        action="append",
+        default=[],
+        metavar="0000:03:00.0",
+        help="Attach a PCI/PCIe function for managed VFIO passthrough (repeatable)",
+    )
     parser.add_argument("--disk-gb", type=int, default=80, help="Virtual NVMe disk size in GiB (default: 80)")
     parser.add_argument("--ram-mb", type=int, default=8192, help="Guest RAM in MiB (default: 8192)")
     parser.add_argument("--vcpus", type=int, default=4, help="Number of host-passthrough vCPUs (default: 4)")
@@ -550,7 +583,12 @@ def main():
     if args.register_only:
         register_existing_vm(args.name)
     elif args.windows_device:
-        provision_windows_device_vm(args.name, args.windows_device, args.windows_version)
+        provision_windows_device_vm(
+            args.name,
+            args.windows_device,
+            args.windows_version,
+            args.pci_hostdev,
+        )
     else:
         if not args.iso:
             iso_input = input(f"Enter full path to Windows {args.windows_version} ({arch['family']}) ISO: ").strip()
@@ -562,6 +600,7 @@ def main():
             args.ram_mb,
             args.vcpus,
             args.windows_version,
+            args.pci_hostdev,
         )
 
 

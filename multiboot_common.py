@@ -27,6 +27,21 @@ RPMFUSION_APPSTREAM_PACKAGES = (
 EXTREPO_PACKAGE = "extrepo"
 
 
+def get_iommu_kernel_options(cpuinfo_path: str | Path = "/proc/cpuinfo") -> str:
+    """Return distro-neutral IOMMU boot options for the running CPU."""
+    try:
+        cpuinfo = Path(cpuinfo_path).read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        cpuinfo = ""
+
+    vendor_option = ""
+    if "genuineintel" in cpuinfo:
+        vendor_option = "intel_iommu=on"
+    elif "authenticamd" in cpuinfo:
+        vendor_option = "amd_iommu=on"
+    return " ".join(option for option in (vendor_option, "iommu=pt") if option)
+
+
 class DistroConfig(TypedDict):
     id: str
     name: str

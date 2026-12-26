@@ -286,6 +286,20 @@ When you hop to another host distro (for example, from Fedora KDE to Alpine Sway
 sudo ./win11_vm.py --register-only
 ```
 
+#### PCIe / NVMe passthrough guidance
+
+- The existing `--windows-device` option is whole-disk passthrough: it attaches the selected GPT disk as a raw block device, not an NVMe controller. It does not unbind or rebind host PCIe devices.
+- For a true PCIe controller/function passthrough, provide repeatable PCI BDF values. Libvirt's `managed='yes'` host-device attachment allows it to switch the device to `vfio-pci` for VM use and restore the native host driver when the guest stops:
+
+```bash
+sudo ./win11_vm.py --windows-version 11 --windows-device /dev/nvme0n1 \
+  --pci-hostdev 0000:03:00.0
+sudo ./win11_vm.py --iso /srv/projects/Win11.iso --pci-hostdev 0000:03:00.0
+```
+
+- Keep the native `nvme` or other host driver enabled for normal use. Avoid permanent `vfio-pci` bindings in `modprobe.d`; use a `managed='yes'` libvirt host device or `virsh nodedev-detach`/`virsh nodedev-reattach` when manual control is preferred.
+- rEFInd-generated Fedora, Debian, and Alpine entries include `iommu=pt` and the detected CPU vendor's `intel_iommu=on` or `amd_iommu=on` option. Re-run maintenance sync action 4 after changing host IOMMU configuration or booting to a new distro.
+
 ## CI Quality & Typecheck Matrix
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests across a 2×2 matrix (Python 3.11 & 3.12 × simulated Android `aarch64` & `x86_64`):

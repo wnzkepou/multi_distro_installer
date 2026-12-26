@@ -26,6 +26,9 @@ class KvmView(QWidget):
         form.addRow("Windows ISO:", self.iso)
         form.addRow("", browse)
         form.addRow("Existing Windows GPT disk:", self.windows_device)
+        self.pci_hostdevs = QLineEdit()
+        self.pci_hostdevs.setPlaceholderText("0000:03:00.0, 0000:03:00.1")
+        form.addRow("PCIe host devices:", self.pci_hostdevs)
         self.disk_size = QSpinBox()
         self.disk_size.setRange(40, 2048)
         self.disk_size.setValue(80)
@@ -57,12 +60,18 @@ class KvmView(QWidget):
             source_args = ["--iso", self.iso.text(), "--disk-gb", str(self.disk_size.value())]
         else:
             return
+        pci_args: list[str] = []
+        for address in self.pci_hostdevs.text().split(","):
+            address = address.strip()
+            if address:
+                pci_args.extend(["--pci-hostdev", address])
         self.runner.run_script(
             self.script_path,
             [
                 "--windows-version",
                 "10" if self.windows_version.currentIndex() == 0 else "11",
                 *source_args,
+                *pci_args,
             ],
             elevate=True,
         )

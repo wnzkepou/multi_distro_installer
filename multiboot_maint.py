@@ -33,6 +33,7 @@ from multiboot_common import (
     CACHE_DIR,
     android_super_partition_mib,
     ensure_payload_dumper_go,
+    get_iommu_kernel_options,
     get_android_arch_config,
     remove_android_refind_stanza,
     upsert_android_refind_stanza,
@@ -988,13 +989,17 @@ def sync_refind_kernels(
         if os_id.startswith("fedora") and p_boot:
             if fedora_kernel_pair:
                 kernel, initrd = fedora_kernel_pair
+                iommu_options = get_iommu_kernel_options()
+                linux_options = f"root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rw quiet rhgb"
+                if iommu_options:
+                    linux_options = f"{linux_options} {iommu_options}"
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
                         f"    volume {partuuid_efi}",
                         f"    loader /EFI/refind/fedora/{kernel.name}",
                         f"    initrd /EFI/refind/fedora/{initrd.name}",
-                        f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rw quiet rhgb"',
+                        f'    options "{linux_options}"',
                         "}",
                         "",
                     ]
@@ -1004,13 +1009,17 @@ def sync_refind_kernels(
             kernels = sorted(boot_dir.glob("vmlinuz-*"))
             initrds = sorted(boot_dir.glob("initrd.img-*"))
             if kernels and initrds:
+                linux_options = f"root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rootfstype=btrfs rw quiet"
+                iommu_options = get_iommu_kernel_options()
+                if iommu_options:
+                    linux_options = f"{linux_options} {iommu_options}"
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
                         f"    volume {partuuid_btrfs}",
                         f"    loader /{os_id}/@/boot/{kernels[-1].name}",
                         f"    initrd /{os_id}/@/boot/{initrds[-1].name}",
-                        f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rootfstype=btrfs rw quiet"',
+                        f'    options "{linux_options}"',
                         "}",
                         "",
                     ]
@@ -1022,13 +1031,21 @@ def sync_refind_kernels(
             if kernels and initrds:
                 ensure_alpine_kernel_signed(root_dir, kernels[-1])
                 ensure_alpine_kernel_update_hook(root_dir)
+                linux_options = (
+                    f"root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ "
+                    "modules=sd-mod,usb-storage,btrfs rootfstype=btrfs "
+                    "console=tty1 console=ttyS0,115200n8 rw"
+                )
+                iommu_options = get_iommu_kernel_options()
+                if iommu_options:
+                    linux_options = f"{linux_options} {iommu_options}"
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
                         f"    volume {partuuid_btrfs}",
                         f"    loader /{os_id}/@/boot/{kernels[-1].name}",
                         f"    initrd /{os_id}/@/boot/{initrds[-1].name}",
-                        f'    options "root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ modules=sd-mod,usb-storage,btrfs rootfstype=btrfs console=tty1 console=ttyS0,115200n8 rw"',
+                        f'    options "{linux_options}"',
                         "}",
                         "",
                     ]

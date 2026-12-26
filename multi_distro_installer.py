@@ -32,6 +32,7 @@ from multiboot_common import (
     VIRTIO_WIN_URL,
     DistroConfig,
     get_installer_arch_spec,
+    get_iommu_kernel_options,
 )
 from multiboot_common import run_command as run
 
@@ -4121,6 +4122,9 @@ def setup_refind_and_shim(
                 f"modules=sd-mod,usb-storage,btrfs rootfstype=btrfs "
                 f"console=tty1 console=ttyS0,115200n8 rw"
             )
+        iommu_options = get_iommu_kernel_options()
+        if iommu_options:
+            options = f"{options} {iommu_options}"
         stanzas.extend(
             [
                 f'menuentry "{d["name"]} (Secure Boot)" {{',

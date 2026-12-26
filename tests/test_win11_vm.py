@@ -3,11 +3,30 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import multiboot_common
 import multiboot_maint
 import win11_vm
 
 
 class WindowsVmTests(unittest.TestCase):
+    def test_iommu_kernel_options_include_vendor_and_passthrough(self):
+        with TemporaryDirectory() as temp_dir:
+            cpuinfo = Path(temp_dir) / "cpuinfo"
+            cpuinfo.write_text("vendor_id : GenuineIntel\n", encoding="utf-8")
+            self.assertEqual(
+                multiboot_common.get_iommu_kernel_options(cpuinfo),
+                "intel_iommu=on iommu=pt",
+            )
+
+    def test_validates_and_normalizes_pci_hostdev_addresses(self):
+        addresses = win11_vm.validate_pci_hostdev_addresses(["03:00.0", "0000:03:00.0", "0000:04:00.1"])
+
+        self.assertEqual(addresses, ["0000:03:00.0", "0000:04:00.1"])
+
+    def test_rejects_invalid_pci_hostdev_address(self):
+        with self.assertRaisesRegex(ValueError, "Invalid PCI address"):
+            win11_vm.validate_pci_hostdev_addresses(["nvme0"])
+
     def test_windows_10_uses_compatible_virtio_drivers(self):
         xml = win11_vm.build_autounattend_xml("amd64", "amd64", "10")
 
