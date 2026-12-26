@@ -35,6 +35,7 @@ from multiboot_common import (
     ensure_payload_dumper_go,
     get_iommu_kernel_options,
     get_android_arch_config,
+    get_effective_uid,
     remove_android_refind_stanza,
     upsert_android_refind_stanza,
 )
@@ -1572,7 +1573,7 @@ def verify_box64_binfmt():
 
 
 def main():
-    if os.geteuid() != 0:
+    if get_effective_uid() != 0:
         sys.exit("Run this maintenance helper as root.")
 
     p_efi, p_boot, p_btrfs = find_partitions()

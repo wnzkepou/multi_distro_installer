@@ -42,6 +42,12 @@ def get_iommu_kernel_options(cpuinfo_path: str | Path = "/proc/cpuinfo") -> str:
     return " ".join(option for option in (vendor_option, "iommu=pt") if option)
 
 
+def get_effective_uid() -> int:
+    """Return the effective UID, with a Windows-compatible default."""
+    geteuid = getattr(os, "geteuid", None)
+    return int(geteuid()) if callable(geteuid) else 0
+
+
 class DistroConfig(TypedDict):
     id: str
     name: str

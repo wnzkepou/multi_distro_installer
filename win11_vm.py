@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from multiboot_common import VIRTIO_WIN_URL
+from multiboot_common import get_effective_uid
 from multiboot_common import get_vm_arch_spec as _get_vm_arch_spec
 from multiboot_common import run_command as run
 
@@ -541,7 +542,7 @@ def provision_windows_vm(
 
 
 def main():
-    if os.geteuid() != 0:
+    if get_effective_uid() != 0:
         sys.exit("Run this script as root.")
 
     arch = get_vm_arch_spec()

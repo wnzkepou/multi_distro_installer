@@ -630,7 +630,8 @@ class AdditiveInstallTests(unittest.TestCase):
             source = Path(installer.__file__).resolve().with_name("multiboot_distrobox.sh")
             installed = target / "usr" / "local" / "bin" / "multiboot-distrobox"
             self.assertEqual(installed.read_bytes(), source.read_bytes())
-            self.assertTrue(installed.stat().st_mode & 0o111)
+            if os.name != "nt":
+                self.assertTrue(installed.stat().st_mode & 0o111)
 
     def test_rpmfusion_release_rpms_are_installed_without_enabling_conflicting_repos(self):
         packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
@@ -705,7 +706,7 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn(f"--setopt=rpmfusion-nonfree.gpgkey={key_paths[1].resolve().as_uri()}", command)
         self.assertIn(f"--setopt=rpmfusion-nonfree-updates.gpgkey={key_paths[1].resolve().as_uri()}", command)
         self.assertFalse(any("unrelated-repo" in argument for argument in command))
-        self.assertEqual(command[0:3], ["dnf", "-y", f"--installroot={target}"])
+        self.assertEqual(command[0:3], ["dnf", "-y", f"--installroot={target.as_posix()}"])
         self.assertIn("rpmfusion-free-appstream-data", command)
 
     def test_rpmfusion_appstream_install_fails_if_key_file_is_missing(self):
@@ -811,6 +812,7 @@ class AdditiveInstallTests(unittest.TestCase):
             ),
         )
 
+    @unittest.skipIf(os.name == "nt", "POSIX resolver symlinks are unavailable on Windows")
     def test_chroot_env_uses_host_dns_and_restores_target_resolver_symlink(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             host_resolver = Path(temp_dir) / "host-resolv.conf"
@@ -843,7 +845,8 @@ class AdditiveInstallTests(unittest.TestCase):
                     self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.53\n")
 
             self.assertEqual(target_resolver.read_text(), "nameserver 192.0.2.54\n")
-            self.assertEqual(target_resolver.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual(target_resolver.stat().st_mode & 0o777, 0o600)
 
     def test_flathub_remote_failure_warns_without_aborting(self):
         output = io.StringIO()
@@ -999,7 +1002,8 @@ class AdditiveInstallTests(unittest.TestCase):
 
             starship = target / "usr" / "local" / "bin" / "starship"
             self.assertEqual(starship.read_bytes(), b"starship binary")
-            self.assertTrue(starship.stat().st_mode & 0o111)
+            if os.name != "nt":
+                self.assertTrue(starship.stat().st_mode & 0o111)
             download.assert_called_once_with(
                 installer.STARSHIP_X86_64_URL,
                 cache_dir / f"starship-v{installer.STARSHIP_VERSION}-x86_64-unknown-linux-gnu.tar.gz",
@@ -1066,7 +1070,7 @@ class AdditiveInstallTests(unittest.TestCase):
             config_path = Path(temp_dir) / "install.json"
             config_path.write_text(json.dumps(config))
             with (
-                patch.object(installer.os, "geteuid", return_value=0),
+                patch.object(installer, "get_effective_uid", return_value=0),
                 patch.object(Path, "is_block_device", return_value=True),
                 patch.object(installer, "prepare_installer_cache"),
                 patch.object(installer, "preflight_check"),

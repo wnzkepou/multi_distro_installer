@@ -31,6 +31,7 @@ from multiboot_common import (
     SNAPD_SOCKET,
     VIRTIO_WIN_URL,
     DistroConfig,
+    get_effective_uid,
     get_installer_arch_spec,
     get_iommu_kernel_options,
 )
@@ -254,7 +255,7 @@ def install_fedora_rpmfusion_repositories(target: Path, fedora_arch: str, packag
             "dnf",
             "-y",
             "--use-host-config",
-            f"--installroot={target}",
+            f"--installroot={target.as_posix()}",
             f"--forcearch={fedora_arch}",
             "--disablerepo=*",
             "install",
@@ -354,7 +355,7 @@ def install_rpmfusion_appstream_data(target: Path, fedora_arch: str, release: st
         [
             "dnf",
             "-y",
-            f"--installroot={target}",
+            f"--installroot={target.as_posix()}",
             f"--forcearch={fedora_arch}",
             *key_args,
             "install",
@@ -492,7 +493,7 @@ def prepare_installer_cache():
     if CACHE_DIR.is_symlink():
         sys.exit(f"Error: Installer cache path must not be a symlink: {CACHE_DIR}")
     CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if not CACHE_DIR.is_dir() or CACHE_DIR.stat().st_uid != os.geteuid():
+    if not CACHE_DIR.is_dir() or CACHE_DIR.stat().st_uid != get_effective_uid():
         sys.exit(f"Error: Installer cache must be a directory owned by the current user: {CACHE_DIR}")
     CACHE_DIR.chmod(0o700)
 
@@ -570,7 +571,7 @@ def ensure_fedora_zram(target: Path, arch: dict[str, str], cache_args: list[str]
             "dnf",
             "-y",
             "--use-host-config",
-            f"--installroot={target}",
+            f"--installroot={target.as_posix()}",
             f"--forcearch={arch['fedora_arch']}",
             "install",
             "zram-generator-defaults",
@@ -601,7 +602,7 @@ def install_fedora_amd_gpu_support(
             "dnf",
             "-y",
             "--use-host-config",
-            f"--installroot={target}",
+            f"--installroot={target.as_posix()}",
             f"--forcearch={arch['fedora_arch']}",
             "install",
             "--skip-unavailable",
@@ -695,7 +696,7 @@ def stage_upstream_refind():
     if REFIND_CACHE_DIR.is_symlink():
         sys.exit(f"Error: rEFInd cache path must not be a symlink: {REFIND_CACHE_DIR}")
     REFIND_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    if not REFIND_CACHE_DIR.is_dir() or REFIND_CACHE_DIR.stat().st_uid != os.geteuid():
+    if not REFIND_CACHE_DIR.is_dir() or REFIND_CACHE_DIR.stat().st_uid != get_effective_uid():
         sys.exit(f"Error: rEFInd cache must be a directory owned by the current user: {REFIND_CACHE_DIR}")
     REFIND_CACHE_DIR.chmod(0o700)
     zip_path = REFIND_CACHE_DIR / f"refind-bin-{REFIND_VERSION}.zip"
@@ -1736,7 +1737,7 @@ def provision_virtio_win_iso(target_root: Path):
     if REFIND_CACHE_DIR.is_symlink():
         sys.exit(f"Error: Persistent installer cache path must not be a symlink: {REFIND_CACHE_DIR}")
     REFIND_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    if not REFIND_CACHE_DIR.is_dir() or REFIND_CACHE_DIR.stat().st_uid != os.geteuid():
+    if not REFIND_CACHE_DIR.is_dir() or REFIND_CACHE_DIR.stat().st_uid != get_effective_uid():
         sys.exit(f"Error: Persistent installer cache must be a directory owned by the current user: {REFIND_CACHE_DIR}")
     REFIND_CACHE_DIR.chmod(0o700)
 
@@ -3595,7 +3596,7 @@ def _bootstrap_distro(
                 "dnf",
                 "-y",
                 "--use-host-config",
-                f"--installroot={target}",
+                f"--installroot={target.as_posix()}",
                 f"--forcearch={arch['fedora_arch']}",
                 "install",
                 "@core",
@@ -4253,7 +4254,7 @@ def launch_gui() -> int:
 
 
 def main(argv: list[str] | None = None):
-    if os.geteuid() != 0:
+    if get_effective_uid() != 0:
         sys.exit("Run this installer as root.")
     args = parse_args(argv)
     if args.gui:
