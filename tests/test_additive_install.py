@@ -889,7 +889,6 @@ class AdditiveInstallTests(unittest.TestCase):
                 for helper in (
                     "chroot_run",
                     "create_distro_swapfile",
-                    "provision_virtio_win_iso",
                     "enable_debian_mozilla_repository",
                     "replace_debian_firefox_esr",
                     "configure_snapd",
@@ -948,7 +947,6 @@ class AdditiveInstallTests(unittest.TestCase):
                     "install_rpmfusion_appstream_data",
                     "enable_fedora_firefox_h264",
                     "create_distro_swapfile",
-                    "provision_virtio_win_iso",
                     "configure_snapd",
                     "configure_flathub",
                     "configure_font_substitutions",

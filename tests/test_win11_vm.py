@@ -9,6 +9,22 @@ import win11_vm
 
 
 class WindowsVmTests(unittest.TestCase):
+    def test_virtio_iso_is_downloaded_only_when_missing(self):
+        with TemporaryDirectory() as temp_dir:
+            iso = Path(temp_dir) / "virtio-win.iso"
+            partial = iso.with_name("virtio-win.iso.part")
+
+            def download(_command):
+                partial.write_bytes(b"virtio")
+
+            with patch.object(win11_vm, "VIRTIO_ISO", iso), patch.object(win11_vm, "run", side_effect=download) as run:
+                win11_vm.ensure_virtio_win_iso()
+
+                run.assert_called_once()
+                win11_vm.ensure_virtio_win_iso()
+
+        self.assertEqual(run.call_count, 1)
+
     def test_iommu_kernel_options_include_vendor_and_passthrough(self):
         with TemporaryDirectory() as temp_dir:
             cpuinfo = Path(temp_dir) / "cpuinfo"

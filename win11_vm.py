@@ -162,6 +162,22 @@ def ensure_libvirt_ready():
         run(["virsh", "net-autostart", "default"], check=False)
 
 
+def ensure_virtio_win_iso() -> None:
+    if VIRTIO_ISO.is_file() and VIRTIO_ISO.stat().st_size > 0:
+        return
+    if VIRTIO_ISO.exists() and not VIRTIO_ISO.is_file():
+        sys.exit(f"Error: Expected a file at the VirtIO ISO path: {VIRTIO_ISO}")
+
+    print("--- Downloading virtio-win.iso into shared/@libvirt ---")
+    partial_iso = VIRTIO_ISO.with_name(f"{VIRTIO_ISO.name}.part")
+    if partial_iso.is_symlink():
+        sys.exit(f"Error: VirtIO partial ISO path must not be a symlink: {partial_iso}")
+    run(["curl", "-L", "--fail", "--continue-at", "-", "-o", str(partial_iso), VIRTIO_WIN_URL])
+    if not partial_iso.is_file() or partial_iso.stat().st_size == 0:
+        raise RuntimeError(f"Download did not produce a non-empty ISO: {VIRTIO_ISO}")
+    partial_iso.replace(VIRTIO_ISO)
+
+
 def build_autounattend_iso(vm_name: str, win_arch: str, driver_arch: str, windows_version: str) -> Path | None:
     iso_tool = shutil.which("xorrisofs") or shutil.which("genisoimage") or shutil.which("mkisofs")
     if not iso_tool:
@@ -440,13 +456,7 @@ def provision_windows_vm(
 
     ensure_libvirt_ready()
 
-    if not VIRTIO_ISO.is_file() or VIRTIO_ISO.stat().st_size == 0:
-        print("--- Downloading virtio-win.iso into shared/@libvirt ---")
-        partial_iso = VIRTIO_ISO.with_name(f"{VIRTIO_ISO.name}.part")
-        run(["curl", "-L", "--fail", "--continue-at", "-", "-o", str(partial_iso), VIRTIO_WIN_URL])
-        if not partial_iso.is_file() or partial_iso.stat().st_size == 0:
-            raise RuntimeError(f"Download did not produce a non-empty ISO: {VIRTIO_ISO}")
-        partial_iso.replace(VIRTIO_ISO)
+    ensure_virtio_win_iso()
 
     code_fw, vars_tmpl = locate_uefi_firmware(arch["family"])
 

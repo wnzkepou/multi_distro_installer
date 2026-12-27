@@ -29,7 +29,6 @@ from multiboot_common import (
     SNAP_CLASSIC_PATH,
     SNAPD_PACKAGE,
     SNAPD_SOCKET,
-    VIRTIO_WIN_URL,
     DistroConfig,
     get_effective_uid,
     get_installer_arch_spec,
@@ -1719,50 +1718,6 @@ def enable_alpine_community_repositories(target_root: Path):
             lines.append(f"https://dl-cdn.alpinelinux.org/alpine/{ALPINE_BRANCH}/community")
 
     repositories_file.write_text("\n".join(lines).rstrip() + "\n")
-
-
-def provision_virtio_win_iso(target_root: Path):
-    libvirt_images = target_root / "var" / "lib" / "libvirt" / "images"
-    libvirt_images.mkdir(parents=True, exist_ok=True)
-    target_iso = libvirt_images / "virtio-win.iso"
-    target_partial = target_iso.with_name(f"{target_iso.name}.part")
-    if target_iso.is_symlink() or target_partial.is_symlink():
-        sys.exit(f"Error: VirtIO ISO paths must not be symlinks: {target_iso}")
-    if target_partial.exists() and not target_partial.is_file():
-        sys.exit(f"Error: Expected a file at the partial VirtIO ISO path: {target_partial}")
-    if target_iso.is_file() and target_iso.stat().st_size > 0:
-        return
-    if target_iso.exists() and not target_iso.is_file():
-        sys.exit(f"Error: Expected a file at the VirtIO ISO path: {target_iso}")
-    if REFIND_CACHE_DIR.is_symlink():
-        sys.exit(f"Error: Persistent installer cache path must not be a symlink: {REFIND_CACHE_DIR}")
-    REFIND_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    if not REFIND_CACHE_DIR.is_dir() or REFIND_CACHE_DIR.stat().st_uid != get_effective_uid():
-        sys.exit(f"Error: Persistent installer cache must be a directory owned by the current user: {REFIND_CACHE_DIR}")
-    REFIND_CACHE_DIR.chmod(0o700)
-
-    cached_iso = REFIND_CACHE_DIR / target_iso.name
-    cached_partial = cached_iso.with_name(f"{cached_iso.name}.part")
-    if cached_iso.is_symlink() or cached_partial.is_symlink():
-        sys.exit(f"Error: Cached VirtIO ISO paths must not be symlinks: {cached_iso}")
-    if cached_iso.exists() and not cached_iso.is_file():
-        sys.exit(f"Error: Expected a file at the cached VirtIO ISO path: {cached_iso}")
-    if cached_partial.exists() and not cached_partial.is_file():
-        sys.exit(f"Error: Expected a file at the partial cached VirtIO ISO path: {cached_partial}")
-
-    download_cached_file(VIRTIO_WIN_URL, cached_iso)
-    if target_partial.exists():
-        target_partial.unlink()
-    try:
-        print(f"Copying cached VirtIO ISO to target storage: {target_iso}")
-        shutil.copy2(cached_iso, target_partial)
-        target_partial.replace(target_iso)
-    except OSError:
-        if target_partial.exists():
-            target_partial.unlink()
-        raise
-    target_iso.chmod(0o644)
-
 
 def generate_fstab(target_root: Path, p_efi: str, p_boot: str, p_btrfs: str, distro: DistroConfig):
     did = distro["id"]
@@ -3565,7 +3520,6 @@ def _bootstrap_distro(
         run(["mount", p_efi, str(target / "boot" / "efi")])
 
     create_distro_swapfile(target, did, distro["swap_gb"])
-    provision_virtio_win_iso(target)
     print(f"\n=== Bootstrapping {distro['name']} ({arch['family']} + KVM/UEFI/swtpm) ===")
 
     if distro["type"] == "fedora":

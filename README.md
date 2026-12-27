@@ -72,7 +72,7 @@ MULTIBOOT_POOL (subvolid=5)
 ├── shared/
 │   ├── @projects              -> /srv/projects (symlinked to ~/Projects, UID/GID 1000)
 │   ├── @containers            -> /var/lib/containers (rootful OCI image storage)
-│   ├── @libvirt               -> /var/lib/libvirt/images (nodatacow, VM disks + virtio-win.iso)
+│   ├── @libvirt               -> /var/lib/libvirt/images (nodatacow, VM disks + on-demand virtio-win.iso)
 │   └── @swap                  -> /swap (nodatacow, holds per-distro swapfile_<os_id>)
 ├── fedora_kde/
 │   ├── @                      -> /
@@ -111,7 +111,7 @@ Without `--live-root`, `list` and `enter` support all installed supported OS IDs
 
 - Recommended Live ISO: Boot from a Fedora Workstation or KDE Live ISO (aarch64 or x86_64) in UEFI mode. Fedora Live works with UEFI Secure Boot enabled out of the box and includes `dnf5` and `btrfs-progs >= 6.1`.
 - Fedora bootstrap seeds root account files for RPM lookup, then uses the live host's DNF configuration and repositories so the installed Fedora release follows the live environment's configured release.
-- The rEFInd archive and VirtIO driver ISO are cached under `/var/tmp/multiboot_installer_cache` so they remain available if the install fails or the Live ISO's RAM-backed `/tmp` is full. The VirtIO ISO is copied into `shared/@libvirt` without removing the cache copy. Alpine's minirootfs archive and all large Fedora, Debian, and Alpine package caches are kept on target storage in `shared/@libvirt/.multiboot_installer_cache`. A full-disk install wipes that target-side cache; single-OS maintenance reinstalls can reuse it.
+- The rEFInd archive is cached under `/var/tmp/multiboot_installer_cache` so it remains available if the install fails or the Live ISO's RAM-backed `/tmp` is full. `virtio-win.iso` is downloaded just in time when a Windows 10/11 KVM guest is provisioned, not during Linux or OS maintenance setup. Alpine's minirootfs archive and all large Fedora, Debian, and Alpine package caches are kept on target storage in `shared/@libvirt/.multiboot_installer_cache`. A full-disk install wipes that target-side cache; single-OS maintenance reinstalls can reuse it.
 - Automatic Dependency Resolution: `preflight_check()` automatically detects your architecture, checks UEFI mode, installs missing host CLI tools (`debootstrap`, `sbsigntools`, `mokutil`, `efibootmgr`, `gdisk`, `parted`, `dosfstools`, `e2fsprogs`), and stages upstream rEFInd (0.14.2) before touching any disk.
 - Verified Upstream Sources: The installer downloads the official direct URLs for rEFInd 0.14.2 from SourceForge and the stable `virtio-win.iso` from Fedora People, so the bootstrapper and VM helper match the actual upstream artifacts they claim to fetch.
 
