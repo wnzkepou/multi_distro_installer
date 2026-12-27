@@ -4258,6 +4258,10 @@ def main(argv: list[str] | None = None):
         sys.exit("Run this installer as root.")
     args = parse_args(argv)
     if args.gui:
+        print("[STEP 1/2] Preparing installer prerequisites")
+        prepare_installer_cache()
+        preflight_check()
+        print("[STEP 2/2] Starting GUI")
         raise SystemExit(launch_gui())
 
     print("[STEP 1/5] Running preflight checks")

@@ -161,18 +161,20 @@ class GuiBackendTests(unittest.TestCase):
         ):
             multi_distro_installer.launch_gui()
 
-    def test_gui_argument_launches_without_installer_preflight(self):
+    def test_gui_argument_runs_installer_preflight_before_launch(self):
         with (
             patch.object(multi_distro_installer.os, "geteuid", return_value=0, create=True),
-            patch.object(multi_distro_installer, "launch_gui", return_value=0) as launch_gui,
+            patch.object(multi_distro_installer, "prepare_installer_cache") as prepare_installer_cache,
             patch.object(multi_distro_installer, "preflight_check") as preflight_check,
+            patch.object(multi_distro_installer, "launch_gui", return_value=0) as launch_gui,
             self.assertRaises(SystemExit) as exit_result,
         ):
             multi_distro_installer.main(["--gui"])
 
         self.assertEqual(exit_result.exception.code, 0)
+        prepare_installer_cache.assert_called_once_with()
+        preflight_check.assert_called_once_with()
         launch_gui.assert_called_once_with()
-        preflight_check.assert_not_called()
 
     def test_wsl_config_loads_non_interactive_values(self):
         with tempfile.TemporaryDirectory() as temp_dir:

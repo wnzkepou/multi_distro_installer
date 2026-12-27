@@ -205,7 +205,7 @@ Launch the GUI from the installer CLI with:
 sudo ./multi_distro_installer.py --gui
 ```
 
-If PyQt6 is missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`), then starts the interface without running the disk-install preflight. This avoids requiring `pip` in the system Python.
+Before starting the interface, `--gui` prepares the installer cache and runs the host preflight so missing non-GUI tools and rEFInd assets are resolved first. If PyQt6 is then missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`). This avoids requiring `pip` in the system Python.
 
 ### Zsh, Zinit & Starship
 
