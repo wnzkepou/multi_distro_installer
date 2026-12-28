@@ -257,7 +257,34 @@ def _efi_target_label(loader: str) -> str:
             return "Windows"
         if vendor.lower() == "android":
             return "Android"
-        return f"{vendor.replace('_', ' ').replace('-', ' ').title()} Linux"
+        names = {
+            "ubuntu": "Ubuntu",
+            "debian": "Debian",
+            "fedora": "Fedora",
+            "opensuse": "openSUSE",
+            "opensuse-leap": "openSUSE Leap",
+            "opensuse-tumbleweed": "openSUSE Tumbleweed",
+            "suse": "SUSE",
+            "arch": "Arch Linux",
+            "arch_grub": "Arch Linux",
+            "manjaro": "Manjaro",
+            "linuxmint": "Linux Mint",
+            "pop": "Pop!_OS",
+            "elementary": "Elementary OS",
+            "endeavouros": "EndeavourOS",
+            "nixos": "NixOS",
+            "garuda": "Garuda Linux",
+            "kali": "Kali Linux",
+            "zorin": "Zorin OS",
+            "void": "Void Linux",
+            "rocky": "Rocky Linux",
+            "almalinux": "AlmaLinux",
+            "centos": "CentOS",
+            "mageia": "Mageia",
+            "rhel": "Red Hat Enterprise Linux",
+        }
+        key = vendor.lower()
+        return names.get(key, f"{vendor.replace('_', ' ').replace('-', ' ').title()} Linux")
     return "External OS"
 
 
@@ -265,11 +292,10 @@ def discover_external_refind_targets(p_btrfs: str) -> list[dict[str, str]]:
     if not p_btrfs:
         return []
 
-    target_disk = _disk_for_partition(p_btrfs)
     targets: list[dict[str, str]] = []
     for disk in _lsblk_block_devices():
         disk_device = str(disk.get("path", ""))
-        if disk.get("type") != "disk" or disk_device == target_disk or str(disk.get("pttype", "")).lower() != "gpt":
+        if disk.get("type") != "disk" or str(disk.get("pttype", "")).lower() != "gpt":
             continue
 
         efi_partitions = [

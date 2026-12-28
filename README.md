@@ -205,7 +205,7 @@ Launch the GUI from the installer CLI with:
 sudo ./multi_distro_installer.py --gui
 ```
 
-Before starting the interface, `--gui` prepares the installer cache and runs the host preflight so missing non-GUI tools and rEFInd assets are resolved first. If PyQt6 is then missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`). This avoids requiring `pip` in the system Python.
+Before starting the interface, `--gui` prepares the installer cache and runs the host preflight so missing non-GUI tools and rEFInd assets are resolved first. It also synchronizes existing Linux, Android, Windows 10/11, and prominent external Linux EFI boot entries. If PyQt6 is then missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`). This avoids requiring `pip` in the system Python.
 
 ### Zsh, Zinit & Starship
 
@@ -255,7 +255,7 @@ sudo ./multiboot_maint.py
 1. Inspect Pool & Snapshots: Lists `shared/` and `<os_id>/` subvolumes, marks the currently booted OS, and shows Snapper snapshot IDs when available (Fedora and Debian).
 2. Atomic Snapper Rollback: Moves `<os_id>/@` aside to `@_pre_rollback_<timestamp>` and snapshots your chosen Fedora or Debian Snapper ID into `<os_id>/@`.
 3. Wipe Single OS: Deletes all snapshots, subvolumes, swapfile, and rEFInd stanza for one Linux OS, or removes Android GPT partitions and reclaims their space; shared data remains untouched.
-4. Detect Existing Systems & Sync rEFInd: Discovers Linux systems in the pool, Android partitions, portable Windows 10/11 guests, and UEFI boot loaders on every other GPT block device. It adds Linux/Android/Windows/other-OS entries to `refind.conf`, and imports every detected Windows disk as a raw whole-disk KVM guest. Unknown Windows releases use the Windows 11 KVM profile. The target disk is excluded; NVMe devices retain native-I/O optimizations; mounted disks are refused.
+4. Detect Existing Systems & Sync rEFInd: Discovers Linux systems in the pool, Android partitions, portable Windows 10/11 guests, and UEFI boot loaders on all GPT block devices, including the installer target disk. Prominent EFI vendors such as Ubuntu, Debian, Fedora, openSUSE, Arch, Manjaro, Linux Mint, Pop!_OS, Rocky, AlmaLinux, and NixOS receive specific menu labels. It adds Linux/Android/Windows/other-OS entries to `refind.conf`, and imports every detected Windows disk as a raw whole-disk KVM guest. Unknown Windows releases use the Windows 11 KVM profile. NVMe devices retain native-I/O optimizations; mounted disks are refused.
 5. Add / Reinstall Single OS: Deploys a new Linux distro folder, or installs/reinstalls Android using the selected image source. Linux installs use your existing enrolled MOK keys.
 6. Enable Alpine Community Repositories: Updates the repository configuration and package indexes for every installed Alpine system.
 7. Install / Enable Snap: Installs `snapd` and enables `snapd.socket` for all installed Fedora and Debian systems.

@@ -272,7 +272,7 @@ class WindowsVmTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "must use GPT"):
                 win11_vm.resolve_windows_block_device("/dev/sda")
 
-    def test_external_refind_targets_exclude_target_disk(self):
+    def test_external_refind_targets_include_target_and_external_disks(self):
         disks = [
             {
                 "path": "/dev/nvme0n1",
@@ -315,9 +315,22 @@ class WindowsVmTests(unittest.TestCase):
             ):
                 targets = multiboot_maint.discover_external_refind_targets("/dev/nvme0n1p3")
 
-        self.assertEqual([target["disk"] for target in targets], ["/dev/sda"])
-        self.assertEqual(targets[0]["loader"], "/EFI/ubuntu/shimx64.efi")
-        self.assertEqual(targets[0]["label"], "Ubuntu Linux")
+        self.assertEqual({target["disk"] for target in targets}, {"/dev/nvme0n1", "/dev/sda"})
+        self.assertTrue(all(target["loader"] == "/EFI/ubuntu/shimx64.efi" for target in targets))
+        self.assertTrue(all(target["label"] == "Ubuntu" for target in targets))
+
+    def test_prominent_linux_efi_targets_have_specific_labels(self):
+        labels = {
+            "/EFI/debian/shimx64.efi": "Debian",
+            "/EFI/fedora/shimx64.efi": "Fedora",
+            "/EFI/arch/grubx64.efi": "Arch Linux",
+            "/EFI/manjaro/grubx64.efi": "Manjaro",
+            "/EFI/opensuse/grubx64.efi": "openSUSE",
+            "/EFI/linuxmint/shimx64.efi": "Linux Mint",
+        }
+        for loader, expected in labels.items():
+            with self.subTest(loader=loader):
+                self.assertEqual(multiboot_maint._efi_target_label(loader), expected)
 
     def test_builds_external_refind_stanza(self):
         targets = [
