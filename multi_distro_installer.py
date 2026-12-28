@@ -2902,6 +2902,60 @@ def configure_alpine_openrc_services(target: Path, distro: DistroConfig, usernam
         chroot_run(target, ["rc-update", "add", "dbus", "default"], check=False)
 
 
+def configure_alpine_xfce_boot(target: Path) -> None:
+    """Normalize Alpine XFCE initramfs and OpenRC display-manager startup."""
+    mkinitfs_dir = target / "etc" / "mkinitfs"
+    mkinitfs_dir.mkdir(parents=True, exist_ok=True)
+    mkinitfs_conf = mkinitfs_dir / "mkinitfs.conf"
+    required_features = ("btrfs", "kms", "nvme", "usb")
+    if mkinitfs_conf.is_file():
+        text = mkinitfs_conf.read_text()
+    else:
+        text = ""
+
+    feature_match = re.search(r'^features="([^"]*)"', text, re.MULTILINE)
+    if feature_match:
+        features = feature_match.group(1).split()
+        for feature in required_features:
+            if feature not in features:
+                features.append(feature)
+        replacement = f'features="{" ".join(features)}"'
+        text = re.sub(r'^features="[^"]*"', replacement, text, count=1, flags=re.MULTILINE)
+    else:
+        text = text.rstrip()
+        text += (("\n" if text else "") + f'features="{" ".join(required_features)}"') + "\n"
+    mkinitfs_conf.write_text(text)
+
+    modules_load_dir = target / "etc" / "modules-load.d"
+    modules_load_dir.mkdir(parents=True, exist_ok=True)
+    graphics_modules = modules_load_dir / "multiboot-graphics.conf"
+    graphics_modules.write_text(
+        "btrfs\nnvme\nvirtio_pci\nvirtio_blk\nvirtio_gpu\nbochs\nhyperv_drm\ni915\namdgpu\nnouveau\n",
+        encoding="utf-8",
+    )
+
+    conf_dir = target / "etc" / "conf.d"
+    conf_dir.mkdir(parents=True, exist_ok=True)
+    (conf_dir / "xdm").write_text('DISPLAYMANAGER="lightdm"\n', encoding="utf-8")
+
+    chroot_run(target, ["rc-update", "add", "udev", "boot"], check=False)
+    chroot_run(target, ["rc-update", "add", "udev-trigger", "boot"], check=False)
+    chroot_run(target, ["rc-update", "add", "modules", "boot"], check=False)
+    chroot_run(target, ["rc-update", "add", "dbus", "default"], check=False)
+    chroot_run(target, ["rc-update", "add", "elogind", "default"], check=False)
+    chroot_run(target, ["rc-update", "add", "lightdm", "default"], check=False)
+    chroot_run(
+        target,
+        [
+            "sh",
+            "-c",
+            'set -e; kver="$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1)"; '
+            'test -n "$kver"; mkinitfs -o /boot/initramfs-lts "$kver"',
+        ],
+        check=False,
+    )
+
+
 def configure_alpine_sway_autologin(target: Path, distro: DistroConfig, username: str) -> None:
     if distro["id"] != "alpine_sway":
         return
@@ -3211,6 +3265,8 @@ def configure_post_chroot(
             configure_alpine_amdgpu(target)
             configure_alpine_sway_autologin(target, distro, uname)
             configure_alpine_xfce_autologin(target, distro, uname)
+            if distro["id"] == "alpine_xfce":
+                configure_alpine_xfce_boot(target)
 
             xorg_dir = target / "etc" / "X11" / "xorg.conf.d"
             xorg_dir.mkdir(parents=True, exist_ok=True)

@@ -271,6 +271,28 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn(["rc-update", "add", "elogind", "default"], commands)
             self.assertIn(["rc-update", "add", "lightdm", "default"], commands)
 
+    def test_alpine_xfce_boot_normalizes_initramfs_and_lightdm(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            mkinitfs_dir = target / "etc" / "mkinitfs"
+            mkinitfs_dir.mkdir(parents=True)
+            (mkinitfs_dir / "mkinitfs.conf").write_text('features="base"\n')
+
+            with patch.object(installer, "chroot_run") as chroot_run:
+                installer.configure_alpine_xfce_boot(target)
+
+            mkinitfs_conf = (mkinitfs_dir / "mkinitfs.conf").read_text()
+            self.assertIn("btrfs", mkinitfs_conf)
+            self.assertIn("kms", mkinitfs_conf)
+            self.assertIn("nvme", mkinitfs_conf)
+            self.assertEqual(
+                (target / "etc" / "conf.d" / "xdm").read_text(),
+                'DISPLAYMANAGER="lightdm"\n',
+            )
+            commands = [call.args[1] for call in chroot_run.call_args_list]
+            self.assertIn(["rc-update", "add", "lightdm", "default"], commands)
+            self.assertTrue(any(command[:2] == ["sh", "-c"] for command in commands))
+
     def test_gnome_desktop_pins_terminal_through_dconf(self):
         for distro_id in ("2", "3"):
             with tempfile.TemporaryDirectory() as temp_dir:

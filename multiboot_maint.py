@@ -1087,6 +1087,8 @@ def sync_refind_kernels(
             kernels = sorted(boot_dir.glob("vmlinuz-lts*"))
             initrds = sorted(boot_dir.glob("initramfs-lts*"))
             if kernels and initrds:
+                with installer.chroot_env(root_dir):
+                    installer.configure_alpine_xfce_boot(root_dir) if os_id == "alpine_xfce" else None
                 ensure_alpine_kernel_signed(root_dir, kernels[-1])
                 ensure_alpine_kernel_update_hook(root_dir)
                 linux_options = (
