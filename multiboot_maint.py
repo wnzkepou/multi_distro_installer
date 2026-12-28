@@ -339,11 +339,10 @@ def build_external_refind_stanzas(targets: list[dict[str, str]]) -> list[str]:
 
 
 def discover_existing_systems(p_btrfs: str) -> dict[str, list]:
-    target_disk = _disk_for_partition(p_btrfs) if p_btrfs else None
     systems: dict[str, list] = {
         "linux": list_installed_os_folders(),
         "windows": discover_windows_kvm_guests(),
-        "windows_devices": discover_windows_installations(target_disk),
+        "windows_devices": discover_windows_installations(),
         "external_refind": discover_external_refind_targets(p_btrfs),
         "android": [],
     }
@@ -486,6 +485,38 @@ def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str
         print(f"Imported {devices_registered} Windows block-device installation(s) as KVM guests.")
 
     sync_refind_kernels(p_efi, p_boot, p_btrfs, windows_devices, external_refind)
+
+
+def sync_existing_systems_for_installer(p_efi: str, p_boot: str, p_btrfs: str) -> None:
+    """Synchronize existing Linux, Android, and Windows boot entries after an install."""
+    try:
+        mount_pool(p_btrfs)
+        discover_and_register_existing_systems(p_efi, p_boot, p_btrfs)
+    finally:
+        unmount_all()
+
+
+def sync_existing_systems_on_gui_startup() -> None:
+    """Add existing-system entries when launching the GUI over an installed multiboot pool."""
+    pool_probe = subprocess.run(
+        ["blkid", "-L", "MULTIBOOT_POOL"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    p_btrfs = pool_probe.stdout.strip()
+    if not p_btrfs:
+        return
+
+    try:
+        p_efi, p_boot, detected_btrfs = find_partitions()
+    except (OSError, subprocess.SubprocessError, RuntimeError, SystemExit) as exc:
+        print(f"Warning: Could not detect existing multiboot partitions for rEFInd sync: {exc}")
+        return
+
+    if detected_btrfs != p_btrfs:
+        p_btrfs = detected_btrfs
+    sync_existing_systems_for_installer(p_efi, p_boot, p_btrfs)
 
 
 def is_os_currently_booted(os_id: str) -> bool:

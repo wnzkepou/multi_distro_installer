@@ -169,12 +169,14 @@ class GuiBackendTests(unittest.TestCase):
             patch.object(multi_distro_installer, "launch_gui", return_value=0) as launch_gui,
             self.assertRaises(SystemExit) as exit_result,
         ):
-            multi_distro_installer.main(["--gui"])
+            with patch("multiboot_maint.sync_existing_systems_on_gui_startup") as sync_existing:
+                multi_distro_installer.main(["--gui"])
 
         self.assertEqual(exit_result.exception.code, 0)
         prepare_installer_cache.assert_called_once_with()
         preflight_check.assert_called_once_with()
         launch_gui.assert_called_once_with()
+        sync_existing.assert_called_once_with()
 
     def test_wsl_config_loads_non_interactive_values(self):
         with tempfile.TemporaryDirectory() as temp_dir:

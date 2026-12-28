@@ -4144,6 +4144,15 @@ def setup_refind_and_shim(
         run(["umount", str(boot_mnt)])
     run(["umount", str(efi_mnt)])
 
+    # Keep rEFInd complete for fresh and additive installs, including Windows
+    # installations that already existed on the same or another disk.
+    import multiboot_maint as maintenance
+
+    try:
+        maintenance.sync_existing_systems_for_installer(p_efi, p_boot, p_btrfs)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"Warning: Existing OS rEFInd sync failed: {exc}")
+
 
 def install_selected_android(
     p_efi: str,
@@ -4212,10 +4221,14 @@ def main(argv: list[str] | None = None):
         sys.exit("Run this installer as root.")
     args = parse_args(argv)
     if args.gui:
-        print("[STEP 1/2] Preparing installer prerequisites")
+        print("[STEP 1/3] Preparing installer prerequisites")
         prepare_installer_cache()
         preflight_check()
-        print("[STEP 2/2] Starting GUI")
+        import multiboot_maint as maintenance
+
+        print("[STEP 2/3] Synchronizing existing OS entries")
+        maintenance.sync_existing_systems_on_gui_startup()
+        print("[STEP 3/3] Starting GUI")
         raise SystemExit(launch_gui())
 
     print("[STEP 1/5] Running preflight checks")
