@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -130,6 +132,18 @@ class FreshInstallerView(QWidget):
 
     def refresh_drives(self) -> None:
         self.drive_combo.clear()
+        windows_disks: dict[str, str] = {}
+        try:
+            from multiboot_maint import discover_windows_installations
+
+            for installation in discover_windows_installations():
+                disk = str(installation.get("disk", "")).strip()
+                version = str(installation.get("version", "")).strip()
+                if disk:
+                    windows_disks[disk] = version
+        except (OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            print(f"Warning: Could not detect Windows block devices: {exc}")
+
         try:
             output = subprocess.check_output(
                 ["lsblk", "-J", "-d", "-o", "NAME,SIZE,MODEL,TYPE,RO,MOUNTPOINTS"],
@@ -142,7 +156,21 @@ class FreshInstallerView(QWidget):
                 mounts = [mount for mount in device.get("mountpoints") or [] if mount]
                 warning = f" [MOUNTED: {', '.join(mounts)}]" if mounts else ""
                 model = (device.get("model") or "Unknown model").strip()
-                self.drive_combo.addItem(f"{path} — {device.get('size', '?')} ({model}){warning}", path)
+                version = windows_disks.get(path)
+                if version in ("10", "11"):
+                    windows_label = f" [WINDOWS {version}]"
+                elif path in windows_disks:
+                    windows_label = " [WINDOWS]"
+                else:
+                    windows_label = ""
+                index = self.drive_combo.count()
+                self.drive_combo.addItem(
+                    f"{path} — {device.get('size', '?')} ({model}){warning}{windows_label}",
+                    path,
+                )
+                if path in windows_disks:
+                    self.drive_combo.setItemData(index, QColor("#b91c1c"), Qt.ItemDataRole.BackgroundRole)
+                    self.drive_combo.setItemData(index, QColor("#ffffff"), Qt.ItemDataRole.ForegroundRole)
         except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
             self.drive_combo.addItem(f"Drive scan failed: {exc}", "")
 

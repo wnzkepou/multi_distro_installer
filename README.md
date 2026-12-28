@@ -205,7 +205,7 @@ Launch the GUI from the installer CLI with:
 sudo ./multi_distro_installer.py --gui
 ```
 
-Before starting the interface, `--gui` prepares the installer cache and runs the host preflight so missing non-GUI tools and rEFInd assets are resolved first. It also synchronizes existing Linux, Android, Windows 10/11, and prominent external Linux EFI boot entries. If PyQt6 is then missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`). This avoids requiring `pip` in the system Python.
+Before starting the interface, `--gui` prepares the installer cache and runs the host preflight so missing non-GUI tools and rEFInd assets are resolved first. It also synchronizes existing Linux, Android, Windows 10/11, and prominent external Linux EFI boot entries. The target block-device dropdown marks disks that contain an installed Windows system with a red background and a `WINDOWS` or `WINDOWS 10/11` label. If PyQt6 is then missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`). This avoids requiring `pip` in the system Python.
 
 ### Zsh, Zinit & Starship
 
