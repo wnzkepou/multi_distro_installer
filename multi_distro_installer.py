@@ -3021,22 +3021,19 @@ def configure_desktop_pinned_terminal(target: Path, distro: DistroConfig, userna
     home = target / "home" / username
 
     if did in ("fedora_gnome", "debian_gnome"):
-        profile_dir = target / "etc" / "dconf" / "profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        profile = profile_dir / "user"
-        existing_profile = profile.read_text() if profile.exists() else ""
-        required_profile = "user-db:user\nsystem-db:local\n"
-        if existing_profile != required_profile:
-            profile.write_text(required_profile)
+        removed_customization = False
+        pin_db = target / "etc" / "dconf" / "db" / "local.d" / "00-multiboot-desktop-pins"
+        if pin_db.exists():
+            pin_db.unlink()
+            removed_customization = True
 
-        db_dir = target / "etc" / "dconf" / "db" / "local.d"
-        db_dir.mkdir(parents=True, exist_ok=True)
-        (db_dir / "00-multiboot-desktop-pins").write_text(
-            "[org/gnome/shell]\n"
-            "favorite-apps=['org.gnome.Terminal.desktop']\n"
-        )
-        chroot_run(target, ["dconf", "update"], check=False)
+        profile = target / "etc" / "dconf" / "profile" / "user"
+        if profile.exists() and profile.read_text() == "user-db:user\nsystem-db:local\n":
+            profile.unlink()
+            removed_customization = True
 
+        if removed_customization:
+            chroot_run(target, ["dconf", "update"], check=False)
         return
 
     if did in ("fedora_kde", "debian_kde"):

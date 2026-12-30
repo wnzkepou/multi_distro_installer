@@ -293,23 +293,30 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn(["rc-update", "add", "lightdm", "default"], commands)
             self.assertTrue(any(command[:2] == ["sh", "-c"] for command in commands))
 
-    def test_gnome_desktop_pins_terminal_through_dconf(self):
+    def test_gnome_desktop_does_not_create_panel_customizations(self):
         for distro_id in ("2", "3"):
             with tempfile.TemporaryDirectory() as temp_dir:
                 target = Path(temp_dir)
+                pin_db = (
+                    target / "etc" / "dconf" / "db" / "local.d" / "00-multiboot-desktop-pins"
+                )
+                pin_db.parent.mkdir(parents=True)
+                pin_db.write_text(
+                    "[org/gnome/shell]\n"
+                    "favorite-apps=['org.gnome.Terminal.desktop']\n"
+                )
+                profile = target / "etc" / "dconf" / "profile" / "user"
+                profile.parent.mkdir(parents=True)
+                profile.write_text("user-db:user\nsystem-db:local\n")
+
                 installer.configure_desktop_pinned_terminal(
                     target,
                     installer.DISTROS[distro_id],
                     "dev",
                 )
 
-                profile = (target / "etc" / "dconf" / "profile" / "user").read_text()
-                self.assertIn("user-db:user", profile)
-                self.assertIn("system-db:local", profile)
-                pin_db = (
-                    target / "etc" / "dconf" / "db" / "local.d" / "00-multiboot-desktop-pins"
-                ).read_text()
-                self.assertIn("favorite-apps=['org.gnome.Terminal.desktop']", pin_db)
+                self.assertFalse(pin_db.exists())
+                self.assertFalse(profile.exists())
 
     def test_kde_desktop_pins_konsole_and_install_autostart_fallback(self):
         for distro_id in ("1", "4"):
