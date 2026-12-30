@@ -1089,7 +1089,8 @@ def sync_refind_kernels(
             if kernels and initrds:
                 with installer.chroot_env(root_dir):
                     installer.configure_alpine_xfce_boot(root_dir) if os_id == "alpine_xfce" else None
-                ensure_alpine_kernel_signed(root_dir, kernels[-1])
+                if not ensure_alpine_kernel_signed(root_dir, kernels[-1]):
+                    continue
                 ensure_alpine_kernel_update_hook(root_dir)
                 linux_options = (
                     f"root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ "
@@ -1134,12 +1135,49 @@ def sync_refind_kernels(
     run(["umount", str(EFI_MNT)])
 
 
-def ensure_alpine_kernel_signed(root_dir: Path, kernel: Path):
+def _recover_alpine_mok(root_dir: Path, kernel: Path, mok_dir: Path) -> bool:
+    candidates = [Path("/etc/secureboot-mok"), installer.MOK_DIR]
+    pool_root = root_dir.parent.parent
+    if pool_root.is_dir():
+        candidates.extend(
+            os_root / "@" / "etc" / "secureboot-mok"
+            for os_root in pool_root.iterdir()
+            if os_root != root_dir.parent and os_root.is_dir() and not os_root.is_symlink()
+        )
+
+    for candidate in candidates:
+        if candidate == mok_dir or candidate.is_symlink() or not candidate.is_dir():
+            continue
+        files = {name: candidate / name for name in ("MOK.key", "MOK.crt", "MOK.der")}
+        if any(path.is_symlink() or not path.is_file() for path in files.values()):
+            continue
+        if shutil.which("sbverify") is None:
+            raise FileNotFoundError("sbverify is required; install the sbsigntools package on this system")
+        verification = subprocess.run(
+            ["sbverify", "--cert", str(files["MOK.crt"]), str(kernel)],
+            capture_output=True,
+            text=True,
+        )
+        if verification.returncode != 0:
+            continue
+
+        mok_dir.mkdir(parents=True, exist_ok=True)
+        for name, source in files.items():
+            shutil.copy2(source, mok_dir / name)
+        (mok_dir / "MOK.key").chmod(0o600)
+        print(f"Restored Alpine MOK credentials from {candidate}")
+        return True
+    return False
+
+
+def ensure_alpine_kernel_signed(root_dir: Path, kernel: Path) -> bool:
     mok_dir = root_dir / "etc" / "secureboot-mok"
     key = mok_dir / "MOK.key"
     cert = mok_dir / "MOK.crt"
     if not key.is_file() or not cert.is_file():
-        raise FileNotFoundError(f"Alpine MOK signing key or certificate is missing from {mok_dir}")
+        if not _recover_alpine_mok(root_dir, kernel, mok_dir):
+            print(f"[WARN] Cannot verify Alpine's MOK; skipping its Secure Boot entry: {mok_dir}")
+            return False
     if shutil.which("sbverify") is None:
         raise FileNotFoundError("sbverify is required; install the sbsigntools package on this system")
 
@@ -1150,7 +1188,7 @@ def ensure_alpine_kernel_signed(root_dir: Path, kernel: Path):
     )
     if verification.returncode == 0:
         print(f"Alpine kernel already has a valid MOK signature: {kernel}")
-        return
+        return True
 
     print(f"Signing Alpine kernel with its enrolled MOK: {kernel}")
     installer.sign_alpine_kernel(kernel, key, cert)
@@ -1162,6 +1200,7 @@ def ensure_alpine_kernel_signed(root_dir: Path, kernel: Path):
     if verification.returncode != 0:
         detail = verification.stderr.strip() or verification.stdout.strip()
         raise RuntimeError(f"Alpine kernel signature verification failed for {kernel}: {detail}")
+    return True
 
 
 def ensure_alpine_kernel_update_hook(root_dir: Path):

@@ -1260,6 +1260,70 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn("/EFI/refind/fedora/initramfs-6.12.2.img", refind_conf)
             self.assertNotIn("rescue", refind_conf)
 
+    def test_alpine_refind_sync_skips_secure_boot_entry_when_mok_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            pool_mount = root / "pool"
+            alpine_root = pool_mount / "alpine_sway" / "@"
+            (alpine_root / "boot").mkdir(parents=True)
+            (alpine_root / "boot" / "vmlinuz-lts").touch()
+            (alpine_root / "boot" / "initramfs-lts").touch()
+            efi_mount = root / "efi"
+            cache_mok = root / "cache" / "mok"
+
+            with (
+                patch.object(multiboot_maint, "POOL_MNT", pool_mount),
+                patch.object(multiboot_maint, "EFI_MNT", efi_mount),
+                patch.object(multiboot_maint, "BOOT_MNT", root / "boot"),
+                patch.object(multiboot_maint, "list_installed_os_folders", return_value=["alpine_sway"]),
+                patch.object(multiboot_maint, "build_existing_android_refind_stanza", return_value=""),
+                patch.object(multiboot_maint.subprocess, "check_output", return_value="test-uuid\n"),
+                patch.object(multiboot_maint, "run"),
+                patch.object(multiboot_maint.installer, "MOK_DIR", cache_mok),
+                patch.object(multiboot_maint.installer, "chroot_env", return_value=nullcontext()),
+                patch.object(multiboot_maint, "ensure_alpine_kernel_update_hook") as install_hook,
+            ):
+                multiboot_maint.sync_refind_kernels(
+                    "/dev/efi",
+                    "",
+                    "/dev/btrfs",
+                    windows_devices=[],
+                    external_refind=[],
+                )
+
+            refind_conf = (efi_mount / "EFI" / "refind" / "refind.conf").read_text()
+            self.assertNotIn("Alpine Sway", refind_conf)
+            install_hook.assert_not_called()
+
+    def test_alpine_refind_sync_restores_matching_mok_from_sibling_distro(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            pool_mount = root / "pool"
+            alpine_root = pool_mount / "alpine_sway" / "@"
+            kernel = alpine_root / "boot" / "vmlinuz-lts"
+            kernel.parent.mkdir(parents=True)
+            kernel.touch()
+            sibling_mok = pool_mount / "fedora_kde" / "@" / "etc" / "secureboot-mok"
+            sibling_mok.mkdir(parents=True)
+            for name in ("MOK.key", "MOK.crt", "MOK.der"):
+                (sibling_mok / name).write_text(name)
+
+            def verify_candidate(command, **kwargs):
+                cert_path = Path(command[2])
+                return subprocess.CompletedProcess(command, int(cert_path not in (sibling_mok / "MOK.crt", alpine_root / "etc" / "secureboot-mok" / "MOK.crt")), "", "")
+
+            with (
+                patch.object(multiboot_maint.installer, "MOK_DIR", root / "cache" / "mok"),
+                patch.object(multiboot_maint.shutil, "which", return_value="/usr/bin/sbverify"),
+                patch.object(multiboot_maint.subprocess, "run", side_effect=verify_candidate),
+            ):
+                self.assertTrue(multiboot_maint.ensure_alpine_kernel_signed(alpine_root, kernel))
+
+            recovered_mok = alpine_root / "etc" / "secureboot-mok"
+            for name in ("MOK.key", "MOK.crt", "MOK.der"):
+                self.assertEqual((recovered_mok / name).read_text(), name)
+            self.assertEqual((recovered_mok / "MOK.key").stat().st_mode & 0o777, 0o600)
+
     def test_existing_fedora_verification_recognizes_stock_and_pool_layouts(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             top = Path(temp_dir)
