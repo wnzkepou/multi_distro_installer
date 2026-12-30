@@ -2431,7 +2431,12 @@ def configure_box64_binfmt(target: Path, distro_type: str):
         (
             path
             for path in (target / "usr" / "bin" / "box64", target / "usr" / "local" / "bin" / "box64")
-            if path.is_file()
+            if chroot_run(
+                target,
+                ["test", "-x", f"/{path.relative_to(target).as_posix()}"],
+                check=False,
+            ).returncode
+            == 0
         ),
         None,
     )

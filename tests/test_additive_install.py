@@ -75,6 +75,31 @@ class AdditiveInstallTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 installer.available_alpine_packages(Path("/target"), ("libamdhip64",))
 
+    def test_box64_binfmt_accepts_alternatives_symlink_inside_target_root(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            box64_link = target / "usr" / "bin" / "box64"
+            box64_link.parent.mkdir(parents=True)
+            box64_link.symlink_to("/etc/alternatives/box64")
+            box64_alternative = target / "etc" / "alternatives" / "box64"
+            box64_alternative.parent.mkdir(parents=True)
+            box64_alternative.symlink_to("/usr/bin/box64.aarch64")
+            (target / "usr" / "bin" / "box64.aarch64").write_text("binary")
+
+            with patch.object(installer, "chroot_run") as chroot_run:
+                chroot_run.return_value = subprocess.CompletedProcess([], 0, "", "")
+                installer.configure_box64_binfmt(target, "fedora")
+
+            self.assertEqual(
+                (target / "etc" / "binfmt.d" / "box64.conf").read_text().splitlines()[-1].split(":")[-2],
+                "/usr/bin/box64",
+            )
+            self.assertEqual(chroot_run.call_args_list[0].args[1], ["test", "-x", "/usr/bin/box64"])
+            self.assertIn(
+                call(target, ["systemctl", "enable", "box64-binfmt-check.service"]),
+                chroot_run.call_args_list,
+            )
+
     def test_available_alpine_packages_returns_matching_packages(self):
         with patch.object(
             installer,
