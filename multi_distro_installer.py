@@ -635,24 +635,27 @@ def available_debian_packages(target: Path, candidates: tuple[str, ...]) -> list
     return available
 
 
+def _alpine_package_available(target: Path, package: str) -> bool:
+    result = chroot_run(
+        target,
+        ["/sbin/apk", "search", "-x", package],
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode == 1:
+        if (result.stdout or "").strip() or (result.stderr or "").strip():
+            result.check_returncode()
+        return False
+    if result.returncode != 0:
+        result.check_returncode()
+    return bool((result.stdout or "").strip())
+
+
 def available_alpine_packages(target: Path, candidates: tuple[str, ...]) -> list[str]:
     available = []
     unavailable = []
     for package in candidates:
-        result = chroot_run(
-            target,
-            ["/sbin/apk", "search", "-x", package],
-            check=False,
-            capture_output=True,
-        )
-        if result.returncode == 1:
-            if (result.stdout or "").strip() or (result.stderr or "").strip():
-                result.check_returncode()
-            unavailable.append(package)
-            continue
-        if result.returncode != 0:
-            result.check_returncode()
-        if (result.stdout or "").strip():
+        if _alpine_package_available(target, package):
             available.append(package)
         else:
             unavailable.append(package)
@@ -2596,8 +2599,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
         if compat_packages:
             chroot_run(target, ["dnf", "-y", "install", *dict.fromkeys(compat_packages)])
     elif distro_type == "alpine":
-        result = chroot_run(target, ["/sbin/apk", "search", "-x", "box64"], capture_output=True)
-        if (result.stdout or "").strip():
+        if _alpine_package_available(target, "box64"):
             chroot_run(target, ["/sbin/apk", "add", "box64"])
         else:
             print("Box64 is unavailable for Alpine aarch64 in configured APK repositories; building upstream v0.4.4.")

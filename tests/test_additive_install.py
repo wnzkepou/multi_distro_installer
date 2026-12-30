@@ -110,6 +110,24 @@ class AdditiveInstallTests(unittest.TestCase):
 
         self.assertEqual(available, ["mesa-vulkan-ati"])
 
+    def test_arm64_alpine_multiarch_builds_box64_when_apk_search_has_no_match(self):
+        target = Path("/target")
+        search_result = subprocess.CompletedProcess(["apk"], 1, "", "")
+        with (
+            patch.object(installer, "chroot_run", return_value=search_result) as chroot_run,
+            patch.object(installer, "_build_box64_from_source") as build_box64,
+            patch.object(installer, "configure_box64_binfmt") as configure_binfmt,
+        ):
+            configured = installer.configure_arm64_multiarch(target, "alpine")
+
+        self.assertTrue(configured)
+        build_box64.assert_called_once_with(target)
+        configure_binfmt.assert_called_once_with(target, "alpine")
+        self.assertNotIn(
+            call(target, ["/sbin/apk", "add", "box64"]),
+            chroot_run.call_args_list,
+        )
+
     def test_hyperv_support_configuration_writes_graphics_modules(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
