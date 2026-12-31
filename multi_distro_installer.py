@@ -2617,7 +2617,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
                     "cmake",
                     "build-base",
                     "argp-standalone",
-                    "musl-obstack",
+                    "musl-obstack-dev",
                     "musl-fts",
                     "libucontext",
                     "musl-legacy-error",

@@ -127,6 +127,13 @@ class AdditiveInstallTests(unittest.TestCase):
             call(target, ["/sbin/apk", "add", "box64"]),
             chroot_run.call_args_list,
         )
+        self.assertTrue(
+            any(
+                call_args.args[1][:3] == ["/sbin/apk", "add", "git"]
+                and "musl-obstack-dev" in call_args.args[1]
+                for call_args in chroot_run.call_args_list
+            )
+        )
 
     def test_box64_source_build_patches_musl_isnanf_compatibility(self):
         target = Path("/target")
