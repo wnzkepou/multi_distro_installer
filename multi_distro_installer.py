@@ -2634,7 +2634,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
                     "build-base",
                     "argp-standalone",
                     "musl-obstack-dev",
-                    "musl-fts",
+                    "musl-fts-dev",
                     "libucontext",
                     "musl-legacy-error",
                 ],
