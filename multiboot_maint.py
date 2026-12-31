@@ -1163,13 +1163,31 @@ def _recover_alpine_mok(root_dir: Path, kernel: Path, mok_dir: Path) -> bool:
             text=True,
         )
         if verification.returncode != 0:
-            continue
+            if shutil.which("mokutil") is None or shutil.which("openssl") is None:
+                continue
+            certificate_der = subprocess.run(
+                ["openssl", "x509", "-in", str(files["MOK.crt"]), "-outform", "DER"],
+                capture_output=True,
+                check=False,
+            )
+            if certificate_der.returncode != 0 or certificate_der.stdout != files["MOK.der"].read_bytes():
+                continue
+            enrollment = subprocess.run(
+                ["mokutil", "--test-key", str(files["MOK.der"])],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if enrollment.returncode != 0:
+                continue
+            print(f"Restored enrolled Alpine MOK credentials from {candidate}; the kernel will be signed.")
+        else:
+            print(f"Restored Alpine MOK credentials from {candidate}")
 
         mok_dir.mkdir(parents=True, exist_ok=True)
         for name, source in files.items():
             shutil.copy2(source, mok_dir / name)
         (mok_dir / "MOK.key").chmod(0o600)
-        print(f"Restored Alpine MOK credentials from {candidate}")
         return True
     return False
 

@@ -1482,6 +1482,81 @@ class AdditiveInstallTests(unittest.TestCase):
                 self.assertEqual((recovered_mok / name).read_text(), name)
             self.assertEqual((recovered_mok / "MOK.key").stat().st_mode & 0o777, 0o600)
 
+    def test_alpine_recovers_enrolled_mok_to_sign_an_unsigned_kernel(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            alpine_root = root / "pool" / "alpine_sway" / "@"
+            kernel = alpine_root / "boot" / "vmlinuz-lts"
+            kernel.parent.mkdir(parents=True)
+            kernel.touch()
+            cache_mok = root / "cache" / "mok"
+            cache_mok.mkdir(parents=True)
+            (cache_mok / "MOK.key").write_text("private key")
+            (cache_mok / "MOK.crt").write_text("PEM certificate")
+            (cache_mok / "MOK.der").write_bytes(b"DER certificate")
+            signed = False
+
+            def run_verification(command, **kwargs):
+                nonlocal signed
+                if command[0] == "sbverify":
+                    return subprocess.CompletedProcess(command, 0 if signed else 1, "", "")
+                if command[0] == "openssl":
+                    return subprocess.CompletedProcess(command, 0, b"DER certificate", b"")
+                if command[0] == "mokutil":
+                    return subprocess.CompletedProcess(command, 0, "MOK is enrolled", "")
+                raise AssertionError(f"Unexpected command: {command}")
+
+            def sign_kernel(*_args):
+                nonlocal signed
+                signed = True
+
+            with (
+                patch.object(multiboot_maint.installer, "MOK_DIR", cache_mok),
+                patch.object(multiboot_maint.shutil, "which", return_value="/usr/bin/tool"),
+                patch.object(multiboot_maint.subprocess, "run", side_effect=run_verification),
+                patch.object(multiboot_maint.installer, "sign_alpine_kernel", side_effect=sign_kernel) as sign,
+            ):
+                self.assertTrue(multiboot_maint.ensure_alpine_kernel_signed(alpine_root, kernel))
+
+            recovered_mok = alpine_root / "etc" / "secureboot-mok"
+            self.assertEqual((recovered_mok / "MOK.key").read_text(), "private key")
+            self.assertEqual((recovered_mok / "MOK.der").read_bytes(), b"DER certificate")
+            self.assertEqual((recovered_mok / "MOK.key").stat().st_mode & 0o777, 0o600)
+            sign.assert_called_once_with(kernel, recovered_mok / "MOK.key", recovered_mok / "MOK.crt")
+
+    def test_alpine_does_not_sign_with_an_unenrolled_recovery_mok(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            alpine_root = root / "pool" / "alpine_sway" / "@"
+            kernel = alpine_root / "boot" / "vmlinuz-lts"
+            kernel.parent.mkdir(parents=True)
+            kernel.touch()
+            cache_mok = root / "cache" / "mok"
+            cache_mok.mkdir(parents=True)
+            for name in ("MOK.key", "MOK.crt"):
+                (cache_mok / name).write_text(name)
+            (cache_mok / "MOK.der").write_bytes(b"DER certificate")
+
+            def run_verification(command, **kwargs):
+                if command[0] == "sbverify":
+                    return subprocess.CompletedProcess(command, 1, "", "")
+                if command[0] == "openssl":
+                    return subprocess.CompletedProcess(command, 0, b"DER certificate", b"")
+                if command[0] == "mokutil":
+                    return subprocess.CompletedProcess(command, 1, "MOK is not enrolled", "")
+                raise AssertionError(f"Unexpected command: {command}")
+
+            with (
+                patch.object(multiboot_maint.installer, "MOK_DIR", cache_mok),
+                patch.object(multiboot_maint.shutil, "which", return_value="/usr/bin/tool"),
+                patch.object(multiboot_maint.subprocess, "run", side_effect=run_verification),
+                patch.object(multiboot_maint.installer, "sign_alpine_kernel") as sign,
+            ):
+                self.assertFalse(multiboot_maint.ensure_alpine_kernel_signed(alpine_root, kernel))
+
+            sign.assert_not_called()
+            self.assertFalse((alpine_root / "etc" / "secureboot-mok").exists())
+
     def test_existing_installation_verification_recognizes_fedora_and_installer_pools(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             top = Path(temp_dir)
