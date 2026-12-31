@@ -142,7 +142,7 @@ ALPINE_ROCM_PACKAGES = (
 ALPINE_ROCM_DEV_PACKAGES = ("hipcc",)
 ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
-BOX64_RELEASE = "v0.4.4"
+BOX64_RELEASE = "v0.4.6"
 BOX86_COMMIT = "bb716a2a6576cc06da811bf55e31e2f6f03b7596"
 EFI_PARTITION_END_MIB = 1025
 BOOT_PARTITION_END_MIB = 5121
@@ -2332,8 +2332,8 @@ def _build_box64_from_source(target: Path):
             'src="$(mktemp -d /var/tmp/box64.XXXXXX)"; '
             "trap 'rm -rf \"$src\"' EXIT; "
             f'git clone --depth 1 --branch {BOX64_RELEASE} https://github.com/ptitSeb/box64.git "$src/source"; '
-            "grep -q 'isnanf(' \"$src/source/src/emu/x64run660f.c\"; "
-            "sed -i 's/isnanf(/isnan(/g' \"$src/source/src/emu/x64run660f.c\"; "
+            "if grep -q 'isnanf(' \"$src/source/src/emu/x64run660f.c\"; then "
+            "sed -i 's/isnanf(/isnan(/g' \"$src/source/src/emu/x64run660f.c\"; fi; "
             'cmake -S "$src/source" -B "$src/build" -DARM_DYNAREC=ON -DBOX32=ON -DBOX32_BINFMT=ON '
             "-DCMAKE_BUILD_TYPE=RelWithDebInfo; "
             'cmake --build "$src/build" --parallel 2; '
@@ -2571,7 +2571,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
         if box64_available:
             install_packages.append("box64")
         else:
-            print("Box64 is unavailable for Debian arm64 in configured APT repositories; building upstream v0.4.4.")
+            print("Box64 is unavailable for Debian arm64 in configured APT repositories; building upstream v0.4.6.")
         chroot_run(
             target,
             ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *dict.fromkeys(install_packages)],
@@ -2584,7 +2584,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
         if box64_available:
             chroot_run(target, ["dnf", "-y", "install", "box64.aarch64"])
         else:
-            print("Box64 is unavailable for Fedora aarch64 in configured DNF repositories; building upstream v0.4.4.")
+            print("Box64 is unavailable for Fedora aarch64 in configured DNF repositories; building upstream v0.4.6.")
             chroot_run(target, ["dnf", "-y", "install", "cmake", "gcc", "gcc-c++", "git", "make"])
             _build_box64_from_source(target)
 
@@ -2604,7 +2604,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
         if _alpine_package_available(target, "box64"):
             chroot_run(target, ["/sbin/apk", "add", "box64"])
         else:
-            print("Box64 is unavailable for Alpine aarch64 in configured APK repositories; building upstream v0.4.4.")
+            print("Box64 is unavailable for Alpine aarch64 in configured APK repositories; building upstream v0.4.6.")
             chroot_run(
                 target,
                 [

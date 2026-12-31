@@ -135,8 +135,10 @@ class AdditiveInstallTests(unittest.TestCase):
 
         command = chroot_run.call_args.args[1]
         self.assertEqual(command[:2], ["sh", "-c"])
-        self.assertIn("grep -q 'isnanf('", command[2])
+        self.assertIn("--branch v0.4.6", command[2])
+        self.assertIn("if grep -q 'isnanf('", command[2])
         self.assertIn("sed -i 's/isnanf(/isnan(/g'", command[2])
+        self.assertIn("fi; cmake -S \"$src/source\"", command[2])
         self.assertIn('cmake --build "$src/build" --parallel 2', command[2])
 
     def test_hyperv_support_configuration_writes_graphics_modules(self):
