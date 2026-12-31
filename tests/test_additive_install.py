@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -186,7 +187,7 @@ class AdditiveInstallTests(unittest.TestCase):
             )
         )
 
-    def test_box64_source_build_patches_musl_isnanf_compatibility(self):
+    def test_box64_source_build_patches_musl_compatibilities(self):
         target = Path("/target")
         with patch.object(installer, "chroot_run") as chroot_run:
             installer._build_box64_from_source(target)
@@ -197,8 +198,37 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("-type f -name '*.c'", command[2])
         self.assertIn("-exec sed -i 's/isnanf(/isnan(/g' {} +", command[2])
         self.assertIn("-exec grep -l 'isnanf(' {} + | grep -q .", command[2])
-        self.assertIn("fi; cmake -S \"$src/source\"", command[2])
+        self.assertIn("static inline int pthread_rwlockattr_getkind_np", command[2])
+        self.assertIn("#define PTHREAD_RWLOCK_DEFAULT_NP 0", command[2])
+        self.assertIn("Could not find the Box64 pthread header for the musl rwlock workaround", command[2])
+        self.assertIn("PY\ncmake -S \"$src/source\"", command[2])
         self.assertIn('cmake --build "$src/build" --parallel 2', command[2])
+
+    def test_box64_musl_rwlock_patch_inserts_default_kind_shim(self):
+        with patch.object(installer, "chroot_run") as chroot_run:
+            installer._build_box64_from_source(Path("/target"))
+
+        command = chroot_run.call_args.args[1][2]
+        heredoc = "python3 - \"$src/source/src/libtools/threads32.c\" <<'PY'\n"
+        patch_script = command.split(heredoc, 1)[1].split("\nPY\n", 1)[0]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = Path(temp_dir) / "threads32.c"
+            source_path.write_text(
+                "#include <pthread.h>\n"
+                "int test_rwlock_kind(const void *attr, int *kind) {\n"
+                "    return pthread_rwlockattr_getkind_np(attr, kind);\n"
+                "}\n"
+            )
+
+            subprocess.run([sys.executable, "-c", patch_script, str(source_path)], check=True)
+
+            patched_source = source_path.read_text()
+            self.assertIn("#define PTHREAD_RWLOCK_DEFAULT_NP 0", patched_source)
+            self.assertIn(
+                "static inline int pthread_rwlockattr_getkind_np(const void *attr, int *kind)",
+                patched_source,
+            )
+            self.assertIn("return pthread_rwlockattr_getkind_np(attr, kind);", patched_source)
 
     def test_hyperv_support_configuration_writes_graphics_modules(self):
         with tempfile.TemporaryDirectory() as temp_dir:
