@@ -3,12 +3,13 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QPlainTextEdit,
     QProgressBar,
@@ -65,7 +66,9 @@ class MainWindow(QMainWindow):
             )
 
         for label, page in sections:
-            self.navigation.addItem(label)
+            item = QListWidgetItem(label)
+            item.setSizeHint(QSize(0, self.navigation.fontMetrics().height() + 24))
+            self.navigation.addItem(item)
             self.pages.addWidget(page)
         self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.navigation.setCurrentRow(0)
