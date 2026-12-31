@@ -61,7 +61,14 @@ class MainWindow(QMainWindow):
         else:
             sections = (
                 ("Fresh Installer", FreshInstallerView(self.runner, str(root / "multi_distro_installer.py"))),
-                ("Pool & Maintenance", MaintenanceView(self.runner, str(root / "multiboot_maint.py"))),
+                (
+                    "Pool & Maintenance",
+                    MaintenanceView(
+                        self.runner,
+                        str(root / "multiboot_maint.py"),
+                        swap_resize_action=True,
+                    ),
+                ),
                 ("Windows 10/11 KVM", KvmView(self.runner, str(root / "win11_vm.py"))),
             )
 

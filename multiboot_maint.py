@@ -5,9 +5,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -48,6 +51,7 @@ POOL_MNT = Path("/mnt/multiboot_maint_pool")
 EFI_MNT = Path("/mnt/multiboot_maint_efi")
 BOOT_MNT = Path("/mnt/multiboot_maint_boot")
 EXTERNAL_OS_MOUNT = Path("/mnt/multiboot_external_os")
+PROC_SWAPS = Path("/proc/swaps")
 
 
 def find_partitions():
@@ -1670,6 +1674,172 @@ def verify_box64_binfmt():
     print("Box64 x86_64 and 32-bit x86 binfmt smoke tests passed.")
 
 
+def _active_swap_path(swap_file: Path) -> str | None:
+    if not swap_file.is_file():
+        return None
+    for line in PROC_SWAPS.read_text(encoding="utf-8").splitlines()[1:]:
+        fields = line.split()
+        if not fields:
+            continue
+        active_path = Path(fields[0].replace(r"\040", " "))
+        try:
+            if os.path.samefile(active_path, swap_file):
+                return str(active_path)
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def _write_text_atomic(path: Path, content: str) -> None:
+    metadata = path.stat()
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.write(content)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.chown(temporary_path, metadata.st_uid, metadata.st_gid)
+        os.chmod(temporary_path, stat.S_IMODE(metadata.st_mode))
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def _write_swap_fstab(fstab_path: Path, os_id: str, enabled: bool) -> None:
+    swap_source = f"/swap/swapfile_{os_id}"
+    lines = [
+        line
+        for line in fstab_path.read_text(encoding="utf-8").splitlines()
+        if not line.split() or line.split()[0] != swap_source
+    ]
+    if enabled:
+        lines.append(f"{swap_source}  none  swap  defaults,pri=10  0 0")
+    _write_text_atomic(fstab_path, "\n".join(lines) + "\n")
+
+
+def _resize_one_swapfile(os_id: str, swap_root: Path, fstab_path: Path, size_gib: int) -> None:
+    swap_file = swap_root / f"swapfile_{os_id}"
+    if swap_file.is_symlink() or (swap_file.exists() and not swap_file.is_file()):
+        raise RuntimeError(f"Refusing to modify an unexpected swapfile path: {swap_file}")
+    if fstab_path.is_symlink() or not fstab_path.is_file():
+        raise RuntimeError(f"Refusing to modify missing or unsafe fstab: {fstab_path}")
+
+    old_active_path = _active_swap_path(swap_file)
+    old_size = swap_file.stat().st_size if swap_file.is_file() else None
+    if size_gib > 0 and old_size == size_gib * 1024**3:
+        _write_swap_fstab(fstab_path, os_id, enabled=True)
+        print(f"{os_id}: swapfile is already {size_gib} GiB.")
+        return
+    if size_gib == 0 and old_size is None:
+        _write_swap_fstab(fstab_path, os_id, enabled=False)
+        print(f"{os_id}: no swapfile to remove.")
+        return
+
+    staged_file = swap_root / f".{swap_file.name}.new.{uuid.uuid4().hex}"
+    backup_file = swap_root / f".{swap_file.name}.old.{uuid.uuid4().hex}"
+    original_fstab = fstab_path.read_text(encoding="utf-8")
+    if size_gib > 0:
+        try:
+            run(["btrfs", "filesystem", "mkswapfile", "--size", f"{size_gib}g", str(staged_file)])
+        except (OSError, subprocess.CalledProcessError):
+            staged_file.unlink(missing_ok=True)
+            raise
+
+    old_moved = False
+    new_moved = False
+    old_disabled = False
+    new_enabled = False
+    try:
+        if old_active_path:
+            run(["swapoff", old_active_path])
+            old_disabled = True
+        if swap_file.exists():
+            os.replace(swap_file, backup_file)
+            old_moved = True
+        if size_gib > 0:
+            os.replace(staged_file, swap_file)
+            new_moved = True
+            if old_active_path:
+                run(["swapon", old_active_path])
+                new_enabled = True
+        _write_swap_fstab(fstab_path, os_id, enabled=size_gib > 0)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        try:
+            if new_enabled and old_active_path:
+                run(["swapoff", old_active_path])
+            if new_moved:
+                swap_file.unlink()
+            if old_moved:
+                os.replace(backup_file, swap_file)
+            if old_disabled and old_active_path:
+                run(["swapon", old_active_path])
+            if fstab_path.read_text(encoding="utf-8") != original_fstab:
+                _write_text_atomic(fstab_path, original_fstab)
+        except (OSError, subprocess.CalledProcessError) as rollback_exc:
+            raise RuntimeError(
+                f"Could not resize {os_id}'s swapfile and rollback failed; inspect {swap_root} and {fstab_path}."
+            ) from rollback_exc
+        raise RuntimeError(f"Could not resize {os_id}'s swapfile; the previous state was restored.") from exc
+    finally:
+        staged_file.unlink(missing_ok=True)
+
+    if old_moved:
+        backup_file.unlink()
+    if size_gib:
+        print(f"{os_id}: swapfile resized to {size_gib} GiB.")
+    else:
+        print(f"{os_id}: swapfile removed; zram settings were not changed.")
+
+
+def resize_swapfiles(size_gib: int | None = None) -> None:
+    if size_gib is None:
+        response = input("New swapfile size for all installed distros in GiB (0 disables swapfiles): ").strip()
+        if not response.isdecimal():
+            print("Invalid size; enter a whole number of GiB.")
+            return
+        size_gib = int(response)
+    if size_gib < 0:
+        print("Invalid size; enter 0 or a positive whole number of GiB.")
+        return
+
+    distro_by_id = {
+        distro["id"]: distro for distro in installer.DISTROS.values() if distro["type"] != "android"
+    }
+    release_markers = {
+        "fedora": "etc/fedora-release",
+        "debian": "etc/debian_version",
+        "alpine": "etc/alpine-release",
+    }
+    targets = []
+    for os_id in list_installed_os_folders():
+        distro = distro_by_id.get(os_id)
+        root = POOL_MNT / os_id / "@"
+        if distro is None or not (root / release_markers[distro["type"]]).is_file():
+            continue
+        targets.append((os_id, root / "etc" / "fstab"))
+    if not targets:
+        print("No installed supported Linux distros found.")
+        return
+
+    swap_root = POOL_MNT / "shared" / "@swap"
+    if swap_root.is_symlink() or not swap_root.is_dir():
+        raise RuntimeError(f"Shared Btrfs swap subvolume is missing or unsafe: {swap_root}")
+
+    failures = []
+    for os_id, fstab_path in targets:
+        try:
+            _resize_one_swapfile(os_id, swap_root, fstab_path, size_gib)
+        except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
+            print(f"[ERROR] {os_id}: {exc}")
+            failures.append(os_id)
+    if failures:
+        raise RuntimeError(f"Swapfile resize failed for: {', '.join(failures)}")
+
+
 def main():
     if get_effective_uid() != 0:
         sys.exit("Run this maintenance helper as root.")
@@ -1679,7 +1849,7 @@ def main():
         args = parse_args()
         mount_pool(p_btrfs)
         if args.action:
-            run_maintenance_action(args.action, p_efi, p_boot, p_btrfs)
+            run_maintenance_action(args.action, p_efi, p_boot, p_btrfs, args.swap_size_gib)
             return
         while True:
             print("\n=== Multi-Distro Btrfs Rollback & Maintenance Helper ===")
@@ -1703,10 +1873,11 @@ def main():
             print("  [18] Install / repair AMDGPU display support")
             print("  [19] Install / repair Virgl support")
             print("  [20] Install / repair Hyper-V graphics support")
-            print("  [21] Exit")
+            print("  [21] Resize swapfiles for all installed distros")
+            print("  [22] Exit")
 
             choice = input("Select action: ").strip()
-            if choice == "21":
+            if choice == "22":
                 break
             if not run_maintenance_action(choice, p_efi, p_boot, p_btrfs):
                 print("Invalid choice.")
@@ -1717,10 +1888,30 @@ def main():
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Manage an existing multi-distro installation")
     parser.add_argument("--action", choices=[str(number) for number in range(1, 22)])
-    return parser.parse_args()
+    parser.add_argument("--swap-size-gib", type=non_negative_int, help="Size for action 21; use 0 to disable swapfiles")
+    args = parser.parse_args()
+    if args.swap_size_gib is not None and args.action != "21":
+        parser.error("--swap-size-gib can only be used with --action 21")
+    return args
 
 
-def run_maintenance_action(choice: str, p_efi: str, p_boot: str, p_btrfs: str) -> bool:
+def non_negative_int(value: str) -> int:
+    try:
+        result = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a whole number of GiB") from exc
+    if result < 0:
+        raise argparse.ArgumentTypeError("must be 0 or a positive number of GiB")
+    return result
+
+
+def run_maintenance_action(
+    choice: str,
+    p_efi: str,
+    p_boot: str,
+    p_btrfs: str,
+    swap_size_gib: int | None = None,
+) -> bool:
     actions = {
         "1": inspect_layout,
         "2": rollback_os,
@@ -1742,6 +1933,7 @@ def run_maintenance_action(choice: str, p_efi: str, p_boot: str, p_btrfs: str) -
         "18": install_amdgpu_support,
         "19": install_virgl_support,
         "20": install_hyperv_support,
+        "21": lambda: resize_swapfiles(swap_size_gib),
     }
     action = actions.get(choice)
     if action is None:

@@ -252,6 +252,8 @@ Run `multiboot_maint.py` from any booted distro or from a Live USB:
 sudo ./multiboot_maint.py
 ```
 
+Resize swapfiles for every installed Linux distro to the same size in GiB with `sudo ./multiboot_maint.py --action 21 --swap-size-gib 16`. Use `0` to remove swapfiles; zram settings are left unchanged. Active swap is temporarily disabled and re-enabled during replacement.
+
 1. Inspect Pool & Snapshots: Lists `shared/` and `<os_id>/` subvolumes, marks the currently booted OS, and shows Snapper snapshot IDs when available (Fedora and Debian).
 2. Atomic Snapper Rollback: Moves `<os_id>/@` aside to `@_pre_rollback_<timestamp>` and snapshots your chosen Fedora or Debian Snapper ID into `<os_id>/@`.
 3. Wipe Single OS: Deletes all snapshots, subvolumes, swapfile, and rEFInd stanza for one Linux OS, or removes Android GPT partitions and reclaims their space; shared data remains untouched.
@@ -268,6 +270,11 @@ sudo ./multiboot_maint.py
 14. Set up Distrobox: Installs Podman and Distrobox and configures the cross-OS launcher for each installed Fedora, Debian, and Alpine system.
 15. Install / Reinstall Android: Select a directory containing `boot.img` and `super.img` (optionally under `IMAGES/`), a fastboot ZIP, OTA ZIP, or tar archive; choose userdata size and confirm replacement if Android partitions already exist. Android provisioning requires `mkfs.f2fs`, `mkfs.ext4`, `sgdisk`, `btrfs`, `partprobe`, `udevadm`, `lsblk`, `blockdev`, `dd`, `sbsign`, `sbverify`, `mokutil`, `openssl`, `mount`, and `umount`; sources containing `payload.bin` also require `lpmake`, while sparse `super.img` files require `simg2img`.
 16. Wipe Android: Removes Android GPT partitions and expands `MULTIBOOT_POOL` to reclaim the space.
+17. Install / Repair Nouveau Display Support: Installs or repairs Nouveau support on all compatible installed Linux systems.
+18. Install / Repair AMDGPU Display Support: Installs or repairs AMDGPU firmware and Mesa support on all compatible installed Linux systems.
+19. Install / Repair Virgl Support: Installs or repairs Virgl support on installed Linux systems.
+20. Install / Repair Hyper-V Graphics Support: Installs or repairs Hyper-V display support on installed Linux systems.
+21. Resize Swapfiles: Applies one size in GiB to all installed Linux distros. Enter `0` to remove their swapfiles and `fstab` entries; zram configuration is not changed. If a swapfile is active, the action temporarily disables and re-enables it.
 
 ### 5. Windows 10/11 KVM Guest Provisioning (arm64 & amd64)
 
