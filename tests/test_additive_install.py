@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack, nullcontext, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import multi_distro_installer as installer
@@ -14,6 +15,53 @@ import multiboot_maint
 
 
 class AdditiveInstallTests(unittest.TestCase):
+    def test_swapfile_is_skipped_when_storage_needs_installation_reserve(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            (target / "swap").mkdir()
+            filesystem = SimpleNamespace(f_bavail=8, f_frsize=1024**3)
+            with (
+                patch.object(installer.os, "statvfs", return_value=filesystem),
+                patch.object(installer, "run") as run,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                installer.create_distro_swapfile(target, "debian_kde", 8)
+
+        run.assert_not_called()
+        self.assertIn("continuing without a swapfile", output.getvalue())
+
+    def test_swapfile_is_created_when_requested_size_and_reserve_fit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            (target / "swap").mkdir()
+            filesystem = SimpleNamespace(f_bavail=9, f_frsize=1024**3)
+            with (
+                patch.object(installer.os, "statvfs", return_value=filesystem),
+                patch.object(installer, "run") as run,
+            ):
+                installer.create_distro_swapfile(target, "debian_kde", 8)
+
+        run.assert_called_once_with(
+            ["btrfs", "filesystem", "mkswapfile", "--size", "8g", str(target / "swap" / "swapfile_debian_kde")]
+        )
+
+    def test_fstab_only_enables_a_swapfile_that_was_created(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            swap_dir = target / "swap"
+            swap_dir.mkdir()
+            distro = installer.DISTROS["4"]
+            with patch.object(installer.subprocess, "check_output", return_value="test-uuid"):
+                installer.generate_fstab(target, "/dev/efi", "/dev/boot", "/dev/btrfs", distro)
+                fstab = (target / "etc" / "fstab").read_text()
+                self.assertNotIn("/swap/swapfile_debian_kde", fstab)
+
+                (swap_dir / "swapfile_debian_kde").touch()
+                installer.generate_fstab(target, "/dev/efi", "/dev/boot", "/dev/btrfs", distro)
+                fstab = (target / "etc" / "fstab").read_text()
+
+        self.assertIn("/swap/swapfile_debian_kde  none                   swap", fstab)
+
     def test_initial_fedora_user_database_resolves_uid_1000(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
@@ -992,6 +1040,7 @@ class AdditiveInstallTests(unittest.TestCase):
 
     def test_debian_bootstrap_creates_grub_config_directory(self):
         distro = installer.DISTROS["3"]
+        events = []
         arch = {
             "efi_suffix": "x64",
             "family": "amd64",
@@ -1001,6 +1050,9 @@ class AdditiveInstallTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir) / distro["id"]
+            stale_swap = target / "swap" / f"swapfile_{distro['id']}"
+            stale_swap.parent.mkdir(parents=True)
+            stale_swap.touch()
             with ExitStack() as stack:
                 stack.enter_context(patch.object(installer, "MOUNT_ROOT", Path(temp_dir)))
                 stack.enter_context(patch.object(installer, "get_arch_spec", return_value=arch))
@@ -1011,16 +1063,28 @@ class AdditiveInstallTests(unittest.TestCase):
                 stack.enter_context(patch.object(installer, "apply_debian_overlay"))
                 stack.enter_context(patch.object(installer, "chroot_env", return_value=nullcontext()))
                 stack.enter_context(patch.object(installer, "available_debian_packages", return_value=[]))
+                stack.enter_context(
+                    patch.object(
+                        installer,
+                        "chroot_run",
+                        side_effect=lambda *_args, **_kwargs: events.append("chroot"),
+                    )
+                )
+                stack.enter_context(
+                    patch.object(installer, "create_distro_swapfile", side_effect=lambda *_args: events.append("swap"))
+                )
+                stack.enter_context(
+                    patch.object(installer, "generate_fstab", side_effect=lambda *_args: events.append("fstab"))
+                )
+                stack.enter_context(
+                    patch.object(installer, "configure_post_chroot", side_effect=lambda *_args: events.append("post"))
+                )
                 for helper in (
-                    "chroot_run",
-                    "create_distro_swapfile",
                     "enable_debian_mozilla_repository",
                     "replace_debian_firefox_esr",
                     "configure_snapd",
                     "configure_flathub",
                     "configure_font_substitutions",
-                    "generate_fstab",
-                    "configure_post_chroot",
                     "configure_distrobox",
                     "get_distro_boot_entry",
                 ):
@@ -1039,6 +1103,10 @@ class AdditiveInstallTests(unittest.TestCase):
                 )
 
             self.assertTrue((target / "boot" / "grub").is_dir())
+            self.assertFalse(stale_swap.exists())
+            self.assertLess(events.index("chroot"), events.index("swap"))
+            self.assertLess(events.index("post"), events.index("swap"))
+            self.assertLess(events.index("swap"), events.index("fstab"))
 
     def test_fedora_bootstrap_installs_rpmfusion_repositories(self):
         distro = next(item for item in installer.DISTROS.values() if item["type"] == "fedora")

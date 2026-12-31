@@ -1608,9 +1608,20 @@ def create_btrfs_subvolumes(
 
 def create_distro_swapfile(target_root: Path, distro_id: str, size_gb: int):
     swap_file = target_root / "swap" / f"swapfile_{distro_id}"
-    if not swap_file.exists():
-        print(f"Creating {size_gb}G Btrfs swapfile for {distro_id}...")
-        run(["btrfs", "filesystem", "mkswapfile", "--size", f"{size_gb}g", str(swap_file)])
+    if swap_file.exists():
+        return
+    filesystem = os.statvfs(swap_file.parent)
+    available = filesystem.f_bavail * filesystem.f_frsize
+    required = size_gb * 1024**3
+    reserve = 1024**3
+    if available < required + reserve:
+        print(
+            f"[WARN] Not enough free Btrfs space for the {size_gb}G swapfile for {distro_id}; "
+            "continuing without a swapfile."
+        )
+        return
+    print(f"Creating {size_gb}G Btrfs swapfile for {distro_id}...")
+    run(["btrfs", "filesystem", "mkswapfile", "--size", f"{size_gb}g", str(swap_file)])
 
 
 def prepare_fedora_installroot(target_root: Path):
@@ -1740,9 +1751,10 @@ def generate_fstab(target_root: Path, p_efi: str, p_boot: str, p_btrfs: str, dis
         f"UUID={uuid_btrfs}  /var/lib/containers      btrfs  subvol=shared/@containers,{BTRFS_OPTS}  0 0",
         f"UUID={uuid_btrfs}  /var/lib/libvirt/images  btrfs  subvol=shared/@libvirt,{BTRFS_NOCOW_OPTS}  0 0",
         f"UUID={uuid_btrfs}  /swap                    btrfs  subvol=shared/@swap,{BTRFS_NOCOW_OPTS}  0 0",
-        f"/swap/swapfile_{did}  none                   swap   defaults,pri=10  0 0",
         f"UUID={uuid_efi}    /boot/efi                vfat   umask=0077  0 2",
     ]
+    if (target_root / "swap" / f"swapfile_{did}").is_file():
+        lines.insert(-1, f"/swap/swapfile_{did}  none                   swap   defaults,pri=10  0 0")
     dm_config = get_dm_subvolume_config(distro)
     if dm_config:
         dm_subvol, dm_mount = dm_config
@@ -3577,6 +3589,13 @@ def _bootstrap_distro(
         (target / mnt).mkdir(parents=True, exist_ok=True)
         run(["mount", "-o", f"subvol={sv_path},{opts}", p_btrfs, str(target / mnt)])
 
+    swap_file = target / "swap" / f"swapfile_{did}"
+    if swap_file.is_symlink() or (swap_file.exists() and not swap_file.is_file()):
+        raise RuntimeError(f"Refusing to replace an unexpected swapfile path: {swap_file}")
+    if swap_file.exists():
+        print(f"[INFO] Removing the incomplete install's swapfile before package installation: {swap_file}")
+        swap_file.unlink()
+
     package_cache_root = prepare_target_package_cache(target)
     dm_config = get_dm_subvolume_config(distro)
     if dm_config:
@@ -3591,7 +3610,6 @@ def _bootstrap_distro(
         (target / "boot" / "efi").mkdir(parents=True, exist_ok=True)
         run(["mount", p_efi, str(target / "boot" / "efi")])
 
-    create_distro_swapfile(target, did, distro["swap_gb"])
     print(f"\n=== Bootstrapping {distro['name']} ({arch['family']} + KVM/UEFI/swtpm) ===")
 
     if distro["type"] == "fedora":
@@ -3906,8 +3924,9 @@ def _bootstrap_distro(
     configure_flathub(target)
     configure_font_substitutions(target, distro["type"], font_policy)
     chroot_run(target, ["fc-cache", "-f"])
-    generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
+    create_distro_swapfile(target, did, distro["swap_gb"])
+    generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_distrobox(target, distro, p_btrfs, user_cfg["username"])
 
     boot_entry = get_distro_boot_entry(target, distro)
