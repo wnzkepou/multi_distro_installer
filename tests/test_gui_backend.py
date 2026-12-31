@@ -68,6 +68,7 @@ class GuiBackendTests(unittest.TestCase):
 
     def test_target_block_device_prompt_rejects_blank_and_non_block_input(self):
         with (
+            patch.object(multi_distro_installer, "discover_existing_installation_disks", return_value=[]),
             patch.object(
                 Path,
                 "is_block_device",
@@ -84,6 +85,33 @@ class GuiBackendTests(unittest.TestCase):
         printed = "\n".join(str(call.args[0]) for call in mock_print.call_args_list)
         self.assertIn("target block device is required", printed)
         self.assertIn("/dev/not-a-block-device is not a valid block device", printed)
+
+    def test_target_block_device_prompt_defaults_to_unique_existing_installation(self):
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch("builtins.input", return_value="") as mock_input,
+        ):
+            device = multi_distro_installer.prompt_target_block_device(["/dev/nvme0n1"])
+
+        self.assertEqual(device, "/dev/nvme0n1")
+        self.assertIn("detected existing installation: /dev/nvme0n1", mock_input.call_args.args[0])
+
+    def test_install_mode_defaults_to_add_for_detected_pool_and_allows_wipe(self):
+        with patch("builtins.input", return_value="") as mock_input:
+            self.assertEqual(
+                multi_distro_installer.prompt_install_mode("/dev/nvme0n1", ["/dev/nvme0n1"]),
+                "add",
+            )
+        self.assertIn("default", mock_input.call_args.args[0])
+
+        with patch("builtins.input", return_value="w"):
+            self.assertEqual(
+                multi_distro_installer.prompt_install_mode("/dev/nvme0n1", ["/dev/nvme0n1"]),
+                "wipe",
+            )
+
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertEqual(multi_distro_installer.prompt_install_mode("/dev/sda", []), "wipe")
 
     def test_disk_wipe_confirmation_can_be_preapproved_by_gui(self):
         lsblk = subprocess.CompletedProcess(

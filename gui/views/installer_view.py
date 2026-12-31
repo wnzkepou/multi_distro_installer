@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from gui.worker import CommandRunner
 from multiboot_common import DISTROS
+from multi_distro_installer import discover_existing_installation_disks
 
 
 class FreshInstallerView(QWidget):
@@ -50,7 +51,7 @@ class FreshInstallerView(QWidget):
         mode_layout = QVBoxLayout(mode_group)
         self.install_mode = QComboBox()
         self.install_mode.addItem("Fresh install (erase target drive)", "wipe")
-        self.install_mode.addItem("Add systems to existing Fedora Btrfs", "add")
+        self.install_mode.addItem("Add systems to existing Btrfs pool", "add")
         self.install_mode.currentIndexChanged.connect(self._update_dynamic_sections)
         mode_layout.addWidget(self.install_mode)
         layout.addWidget(mode_group)
@@ -132,6 +133,7 @@ class FreshInstallerView(QWidget):
 
     def refresh_drives(self) -> None:
         self.drive_combo.clear()
+        self.install_mode.setCurrentIndex(self.install_mode.findData("wipe"))
         windows_disks: dict[str, str] = {}
         try:
             from multiboot_maint import discover_windows_installations
@@ -145,8 +147,15 @@ class FreshInstallerView(QWidget):
             print(f"Warning: Could not detect Windows block devices: {exc}")
 
         try:
+            existing_install_disks = set(discover_existing_installation_disks())
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            print(f"Warning: Could not detect existing Btrfs installations: {exc}")
+            existing_install_disks = set()
+
+        existing_pool_indices: list[int] = []
+        try:
             output = subprocess.check_output(
-                ["lsblk", "-J", "-d", "-o", "NAME,SIZE,MODEL,TYPE,RO,MOUNTPOINTS"],
+                ["lsblk", "-J", "-o", "NAME,SIZE,MODEL,TYPE,RO,MOUNTPOINTS"],
                 text=True,
             )
             for device in json.loads(output).get("blockdevices", []):
@@ -163,14 +172,24 @@ class FreshInstallerView(QWidget):
                     windows_label = " [WINDOWS]"
                 else:
                     windows_label = ""
+                pool_label = " [EXISTING BTRFS INSTALLATION]" if path in existing_install_disks else ""
                 index = self.drive_combo.count()
                 self.drive_combo.addItem(
-                    f"{path} — {device.get('size', '?')} ({model}){warning}{windows_label}",
+                    f"{path} — {device.get('size', '?')} ({model}){warning}{windows_label}{pool_label}",
                     path,
                 )
+                if path in existing_install_disks:
+                    existing_pool_indices.append(index)
                 if path in windows_disks:
                     self.drive_combo.setItemData(index, QColor("#b91c1c"), Qt.ItemDataRole.BackgroundRole)
                     self.drive_combo.setItemData(index, QColor("#ffffff"), Qt.ItemDataRole.ForegroundRole)
+
+            if len(existing_pool_indices) == 1:
+                self.drive_combo.setCurrentIndex(existing_pool_indices[0])
+                self.install_mode.setCurrentIndex(self.install_mode.findData("add"))
+            elif len(existing_pool_indices) > 1:
+                self.drive_combo.setCurrentIndex(-1)
+                self.install_mode.setCurrentIndex(self.install_mode.findData("add"))
         except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
             self.drive_combo.addItem(f"Drive scan failed: {exc}", "")
 

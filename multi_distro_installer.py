@@ -1184,28 +1184,43 @@ def grow_btrfs_partition_if_safe(disk: str, p_btrfs: str, disk_info: dict) -> bo
     return True
 
 
-def verify_existing_fedora(top_mnt: Path) -> None:
+def verify_existing_installation_pool(top_mnt: Path) -> None:
     fedora_roots = [top_mnt / "root"]
     fedora_roots.extend(
         item / "@"
         for item in top_mnt.iterdir()
         if item.is_dir() and not item.is_symlink() and item.name.startswith("fedora_")
     )
-    if not any((root / "etc" / "fedora-release").is_file() for root in fedora_roots):
+    if any((root / "etc" / "fedora-release").is_file() for root in fedora_roots):
+        return
+
+    supported_ids = {
+        distro["id"] for distro in DISTROS.values() if distro["type"] in {"fedora", "debian", "alpine"}
+    }
+    installer_roots = (
+        item / "@"
+        for item in top_mnt.iterdir()
+        if item.name in supported_ids
+        and item.is_dir()
+        and not item.is_symlink()
+        and (item / "@").is_dir()
+        and not (item / "@").is_symlink()
+    )
+    if not any((root / "etc" / "os-release").is_file() for root in installer_roots):
         sys.exit(
-            "Error: The selected Btrfs filesystem does not contain a recognizable Fedora installation "
-            "(expected root/etc/fedora-release or <fedora-id>/@/etc/fedora-release)."
+            "Error: The selected Btrfs filesystem does not contain a recognizable Fedora or "
+            "Multi-Distro Installer Linux installation."
         )
 
 
-def validate_existing_fedora_pool(p_btrfs: str, selected_distros: list[DistroConfig]) -> None:
+def validate_existing_installation_pool(p_btrfs: str, selected_distros: list[DistroConfig]) -> None:
     top_mnt = MOUNT_ROOT / "btrfs_top"
     top_mnt.mkdir(parents=True, exist_ok=True)
     if os.path.ismount(top_mnt):
         sys.exit(f"Error: Refusing to inspect {p_btrfs}; {top_mnt} is already mounted.")
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
     try:
-        verify_existing_fedora(top_mnt)
+        verify_existing_installation_pool(top_mnt)
         validate_resumable_install_targets(top_mnt, selected_distros)
 
         shared_dir = top_mnt / "shared"
@@ -1391,9 +1406,57 @@ def create_partitions(disk: str) -> tuple[str, str, str]:
     return p_efi, p_boot, p_btrfs
 
 
-def prompt_target_block_device() -> str:
+def discover_existing_installation_disks() -> list[str]:
+    result = subprocess.run(
+        [
+            "lsblk",
+            "--json",
+            "--paths",
+            "--tree",
+            "--output",
+            "PATH,TYPE,FSTYPE,LABEL",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    devices = json.loads(result.stdout).get("blockdevices", [])
+    recognized_labels = {"multiboot_pool", "fedora"}
+    disks: list[str] = []
+
+    def contains_existing_pool(device: dict) -> bool:
+        if (
+            device.get("type") == "part"
+            and str(device.get("fstype") or "").lower() == "btrfs"
+            and str(device.get("label") or "").strip().lower() in recognized_labels
+        ):
+            return True
+        return any(contains_existing_pool(child) for child in device.get("children") or [])
+
+    for device in devices:
+        path = device.get("path")
+        if device.get("type") == "disk" and isinstance(path, str) and contains_existing_pool(device):
+            disks.append(path)
+    return disks
+
+
+def prompt_target_block_device(existing_disks: list[str] | None = None) -> str:
+    if existing_disks is None:
+        try:
+            existing_disks = discover_existing_installation_disks()
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            print(f"Warning: Could not detect existing Btrfs installations: {exc}")
+            existing_disks = []
+
+    default_disk = existing_disks[0] if len(existing_disks) == 1 else None
+    if len(existing_disks) > 1:
+        print(f"Multiple existing Btrfs installations detected: {', '.join(existing_disks)}")
+
     while True:
-        disk = input("\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda): ").strip()
+        prompt = "\nEnter target block device (e.g., /dev/nvme0n1 or /dev/sda)"
+        if default_disk:
+            prompt += f" [detected existing installation: {default_disk}]"
+        disk = input(f"{prompt}: ").strip() or default_disk or ""
         if not disk:
             print("A target block device is required.")
             continue
@@ -1401,6 +1464,20 @@ def prompt_target_block_device() -> str:
             print(f"Error: {disk} is not a valid block device.")
             continue
         return disk
+
+
+def prompt_install_mode(disk: str, existing_disks: list[str]) -> str:
+    if disk not in existing_disks:
+        return "wipe"
+    choice = input(
+        f"\nAn existing Btrfs installation was detected on {disk}. "
+        "Choose [A]dd systems (default) or [W]ipe and reinstall: "
+    ).strip().lower()
+    if choice in ("", "a", "add"):
+        return "add"
+    if choice in ("w", "wipe"):
+        return "wipe"
+    sys.exit("Invalid installation mode; choose Add or Wipe.")
 
 
 def select_distros(single_mode: bool = False) -> list[DistroConfig]:
@@ -1593,7 +1670,7 @@ def create_btrfs_subvolumes(
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
     try:
         if additive:
-            verify_existing_fedora(top_mnt)
+            verify_existing_installation_pool(top_mnt)
             validate_resumable_install_targets(top_mnt, selected_distros)
         if grow_filesystem:
             run(["btrfs", "filesystem", "resize", "max", str(top_mnt)])
@@ -4278,7 +4355,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--add-to-existing",
         action="store_true",
-        help="Add Debian or Alpine to an existing Fedora Btrfs installation without wiping its partitions",
+        help="Add systems to an existing Fedora or Multi-Distro Installer Btrfs pool without wiping partitions",
     )
     return parser.parse_args(argv)
 
@@ -4331,6 +4408,7 @@ def main(argv: list[str] | None = None):
     preflight_check()
     config_path = args.config_json
     config: dict | None = None
+    existing_install_disks: list[str] = []
     try:
         if config_path is not None:
             config = load_install_config(config_path)
@@ -4340,7 +4418,11 @@ def main(argv: list[str] | None = None):
                 config
             )
         else:
-            disk = prompt_target_block_device()
+            try:
+                existing_install_disks = discover_existing_installation_disks()
+            except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+                print(f"Warning: Could not detect existing Btrfs installations: {exc}")
+            disk = prompt_target_block_device(existing_install_disks)
             selected_distros = select_distros(single_mode=False)
             font_policy = ""
             install_rocm = False
@@ -4351,11 +4433,14 @@ def main(argv: list[str] | None = None):
             config_path.unlink(missing_ok=True)
 
     install_mode = config.get("install_mode", "wipe") if config else ("add" if args.add_to_existing else "wipe")
+    if config is None and not args.add_to_existing:
+        install_mode = prompt_install_mode(disk, existing_install_disks)
     if install_mode == "add":
         validate_add_targets(selected_distros)
         if config is None:
             confirmation = input(
-                f"\nExisting Fedora on {disk} will be preserved; new systems will be added to its Btrfs pool. "
+                f"\nThe existing Btrfs installation on {disk} will be preserved; "
+                "new systems will be added to its pool. "
                 f"Type 'ADD {disk}' to continue: "
             )
             if confirmation.strip() != f"ADD {disk}":
@@ -4387,9 +4472,9 @@ def main(argv: list[str] | None = None):
             user_cfg = {"password": prompt_mok_enrollment_password()}
 
     if install_mode == "add":
-        print("[STEP 2/5] Inspecting existing Fedora partitions")
+        print("[STEP 2/5] Inspecting existing Btrfs pool partitions")
         p_efi, p_boot, p_btrfs, disk_info = existing_fedora_partitions(disk)
-        validate_existing_fedora_pool(p_btrfs, selected_distros)
+        validate_existing_installation_pool(p_btrfs, selected_distros)
         grow_btrfs_partition_if_safe(disk, p_btrfs, disk_info)
         print("[STEP 3/5] Preparing the existing Btrfs pool without formatting partitions")
     else:

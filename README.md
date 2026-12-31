@@ -129,15 +129,15 @@ sudo ./multi_distro_installer.py
 4. Downloads: Linux distro downloads reuse cached files and fetch missing files automatically.
 5. Initial User: For Linux installations, enforces `UID 1000` / `GID 1000` and sets initial user, root, and MOK enrollment passwords. Android-only installs prompt for the MOK enrollment password; Android's first-run wizard handles its user setup.
 
-### Add Systems to an Existing Fedora Btrfs Installation
+### Add Systems to an Existing Fedora or Multi-Distro Btrfs Pool
 
-Select **Add systems to existing Fedora Btrfs** in the GUI, or run the CLI with:
+Select **Add systems to existing Btrfs pool** in the GUI, or run the CLI with:
 
 ```bash
 sudo ./multi_distro_installer.py --add-to-existing
 ```
 
-This mode supports Fedora, Debian, and Alpine; it detects Fedora's EFI, `/boot`, and Btrfs partitions (including this installer's `MULTIBOOT_POOL` layout) and adds new Btrfs subvolumes without formatting or moving existing partitions. The Btrfs partition is extended only when it is unmounted and directly adjacent unallocated space follows it; otherwise the existing filesystem is used as-is. Existing data and subvolumes are preserved. Fedora targets may add or update kernel files on the shared `/boot` partition. The installer adds a rEFInd menu entry while retaining installer-managed entries. Existing installed system IDs are not overwritten; recognizable incomplete installer subvolume trees can be resumed after a failed bootstrap. Android is not available in this mode because it requires new GPT partitions.
+This mode supports adding Fedora, Debian, and Alpine to a supported existing Fedora or Multi-Distro Installer Btrfs pool. It detects the EFI, `/boot`, and Btrfs partitions and adds new Btrfs subvolumes without formatting or moving existing partitions. The pool can contain a Fedora installation or an installer-managed distro root such as `debian_gnome/@` or `alpine_xfce/@`. When one existing pool is detected, the console prompts with its disk as the default and defaults the installation mode to Add; the GUI selects the same disk and mode. Multiple detected pools require an explicit disk choice. The Btrfs partition is extended only when it is unmounted and directly adjacent unallocated space follows it; otherwise the existing filesystem is used as-is. Existing data and subvolumes are preserved. Fedora targets may add or update kernel files on the shared `/boot` partition. The installer adds a rEFInd menu entry while retaining installer-managed entries. Existing installed system IDs are not overwritten; recognizable incomplete installer subvolume trees can be resumed after a failed bootstrap. Android is not available in this mode because it requires new GPT partitions.
 
 ### 2. WSL2 Multi-Distro Installation
 
@@ -205,7 +205,7 @@ Launch the GUI from the installer CLI with:
 sudo ./multi_distro_installer.py --gui
 ```
 
-Before starting the interface, `--gui` prepares the installer cache and runs the host preflight so missing non-GUI tools and rEFInd assets are resolved first. It also synchronizes existing Linux, Android, Windows 10/11, and prominent external Linux EFI boot entries. The target block-device dropdown marks disks that contain an installed Windows system with a red background and a `WINDOWS` or `WINDOWS 10/11` label. If PyQt6 is then missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`). This avoids requiring `pip` in the system Python.
+Before starting the interface, `--gui` prepares the installer cache and runs the host preflight so missing non-GUI tools and rEFInd assets are resolved first. It also synchronizes existing Linux, Android, Windows 10/11, and prominent external Linux EFI boot entries. The target block-device dropdown marks existing Fedora or Multi-Distro Btrfs pools and preselects the pool and additive mode when exactly one is available. If multiple pools are available, the disk selection is left blank to require an explicit choice. Disks that contain an installed Windows system have a red background and a `WINDOWS` or `WINDOWS 10/11` label. If PyQt6 is then missing, the command asks for confirmation before installing the system PyQt6 package (`python3-pyqt6` with `dnf` or `apt-get`). This avoids requiring `pip` in the system Python.
 
 ### Zsh, Zinit & Starship
 

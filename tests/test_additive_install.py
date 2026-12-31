@@ -652,13 +652,48 @@ class AdditiveInstallTests(unittest.TestCase):
 
         run.assert_not_called()
 
+    def test_existing_installation_disk_detection_matches_supported_btrfs_labels(self):
+        lsblk = subprocess.CompletedProcess(
+            ["lsblk"],
+            0,
+            json.dumps(
+                {
+                    "blockdevices": [
+                        {
+                            "path": "/dev/nvme0n1",
+                            "type": "disk",
+                            "children": [
+                                {"path": "/dev/nvme0n1p3", "type": "part", "fstype": "btrfs", "label": "MULTIBOOT_POOL"}
+                            ],
+                        },
+                        {
+                            "path": "/dev/sda",
+                            "type": "disk",
+                            "children": [{"path": "/dev/sda3", "type": "part", "fstype": "btrfs", "label": "fedora"}],
+                        },
+                        {
+                            "path": "/dev/sdb",
+                            "type": "disk",
+                            "children": [{"path": "/dev/sdb1", "type": "part", "fstype": "btrfs", "label": "data"}],
+                        },
+                    ]
+                }
+            ),
+            "",
+        )
+        with patch.object(installer.subprocess, "run", return_value=lsblk) as run:
+            disks = installer.discover_existing_installation_disks()
+
+        self.assertEqual(disks, ["/dev/nvme0n1", "/dev/sda"])
+        self.assertEqual(run.call_args.args[0][:4], ["lsblk", "--json", "--paths", "--tree"])
+
     def test_add_mode_refuses_an_existing_folder_without_installer_subvolumes(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             top = Path(temp_dir) / "btrfs_top"
             (top / "debian_gnome").mkdir(parents=True)
             with (
                 patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
-                patch.object(installer, "verify_existing_fedora"),
+                patch.object(installer, "verify_existing_installation_pool"),
                 patch.object(installer.os.path, "ismount", return_value=True),
                 patch.object(installer, "run") as run,
                 self.assertRaisesRegex(SystemExit, "no recognizable installer subvolumes"),
@@ -678,7 +713,7 @@ class AdditiveInstallTests(unittest.TestCase):
             root_subvolume.mkdir(parents=True)
             with (
                 patch.object(installer, "MOUNT_ROOT", Path(temp_dir)),
-                patch.object(installer, "verify_existing_fedora"),
+                patch.object(installer, "verify_existing_installation_pool"),
                 patch.object(
                     installer.subprocess,
                     "run",
@@ -1271,7 +1306,7 @@ class AdditiveInstallTests(unittest.TestCase):
                     "existing_fedora_partitions",
                     return_value=("/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p3", {}),
                 ),
-                patch.object(installer, "validate_existing_fedora_pool"),
+                patch.object(installer, "validate_existing_installation_pool"),
                 patch.object(installer, "grow_btrfs_partition_if_safe", return_value=False),
                 patch.object(installer, "generate_local_mok", return_value={}),
                 patch.object(installer, "create_btrfs_subvolumes") as create_subvolumes,
@@ -1446,18 +1481,22 @@ class AdditiveInstallTests(unittest.TestCase):
                 self.assertEqual((recovered_mok / name).read_text(), name)
             self.assertEqual((recovered_mok / "MOK.key").stat().st_mode & 0o777, 0o600)
 
-    def test_existing_fedora_verification_recognizes_stock_and_pool_layouts(self):
+    def test_existing_installation_verification_recognizes_fedora_and_installer_pools(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             top = Path(temp_dir)
             (top / "root" / "etc").mkdir(parents=True)
             (top / "root" / "etc" / "fedora-release").touch()
-            installer.verify_existing_fedora(top)
+            installer.verify_existing_installation_pool(top)
 
             (top / "root").rename(top / "fedora_kde")
             (top / "fedora_kde" / "@").mkdir()
             (top / "fedora_kde" / "@" / "etc").mkdir()
             (top / "fedora_kde" / "@" / "etc" / "fedora-release").touch()
-            installer.verify_existing_fedora(top)
+            installer.verify_existing_installation_pool(top)
+
+            (top / "fedora_kde").rename(top / "debian_gnome")
+            (top / "debian_gnome" / "@" / "etc" / "os-release").touch()
+            installer.verify_existing_installation_pool(top)
 
 
 if __name__ == "__main__":
