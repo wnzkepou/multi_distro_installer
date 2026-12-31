@@ -136,8 +136,9 @@ class AdditiveInstallTests(unittest.TestCase):
         command = chroot_run.call_args.args[1]
         self.assertEqual(command[:2], ["sh", "-c"])
         self.assertIn("--branch v0.4.6", command[2])
-        self.assertIn("if grep -q 'isnanf('", command[2])
-        self.assertIn("sed -i 's/isnanf(/isnan(/g'", command[2])
+        self.assertIn("-type f -name '*.c'", command[2])
+        self.assertIn("-exec sed -i 's/isnanf(/isnan(/g' {} +", command[2])
+        self.assertIn("-exec grep -l 'isnanf(' {} + | grep -q .", command[2])
         self.assertIn("fi; cmake -S \"$src/source\"", command[2])
         self.assertIn('cmake --build "$src/build" --parallel 2', command[2])
 

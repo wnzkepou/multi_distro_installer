@@ -2332,8 +2332,11 @@ def _build_box64_from_source(target: Path):
             'src="$(mktemp -d /var/tmp/box64.XXXXXX)"; '
             "trap 'rm -rf \"$src\"' EXIT; "
             f'git clone --depth 1 --branch {BOX64_RELEASE} https://github.com/ptitSeb/box64.git "$src/source"; '
-            "if grep -q 'isnanf(' \"$src/source/src/emu/x64run660f.c\"; then "
-            "sed -i 's/isnanf(/isnan(/g' \"$src/source/src/emu/x64run660f.c\"; fi; "
+            "find \"$src/source/src\" -type f -name '*.c' "
+            "-exec sed -i 's/isnanf(/isnan(/g' {} +; "
+            "if find \"$src/source/src\" -type f -name '*.c' "
+            "-exec grep -l 'isnanf(' {} + | grep -q .; then "
+            "echo 'Unsupported isnanf() calls remain in Box64 sources' >&2; exit 1; fi; "
             'cmake -S "$src/source" -B "$src/build" -DARM_DYNAREC=ON -DBOX32=ON -DBOX32_BINFMT=ON '
             "-DCMAKE_BUILD_TYPE=RelWithDebInfo; "
             'cmake --build "$src/build" --parallel 2; '
