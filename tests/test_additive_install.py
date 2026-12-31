@@ -178,6 +178,7 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertTrue(
             any(
                 call_args.args[1][:3] == ["/sbin/apk", "add", "git"]
+                and "linux-headers" in call_args.args[1]
                 and "musl-obstack-dev" in call_args.args[1]
                 and "musl-fts-dev" in call_args.args[1]
                 and "libucontext-dev" in call_args.args[1]

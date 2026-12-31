@@ -2709,6 +2709,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
                     "git",
                     "cmake",
                     "build-base",
+                    "linux-headers",
                     "argp-standalone",
                     "musl-obstack-dev",
                     "musl-fts-dev",
