@@ -180,6 +180,7 @@ class AdditiveInstallTests(unittest.TestCase):
                 call_args.args[1][:3] == ["/sbin/apk", "add", "git"]
                 and "musl-obstack-dev" in call_args.args[1]
                 and "musl-fts-dev" in call_args.args[1]
+                and "libucontext-dev" in call_args.args[1]
                 for call_args in chroot_run.call_args_list
             )
         )

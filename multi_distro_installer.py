@@ -2712,7 +2712,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
                     "argp-standalone",
                     "musl-obstack-dev",
                     "musl-fts-dev",
-                    "libucontext",
+                    "libucontext-dev",
                     "musl-legacy-error",
                 ],
             )
