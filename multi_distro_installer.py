@@ -2075,7 +2075,11 @@ def configure_zram(target: Path, distro_type: str):
         )
         chroot_run(target, ["rc-update", "add", "zram-init", "boot"])
     elif distro_type == "fedora":
-        return
+        config_path = target / "etc" / "systemd" / "zram-generator.conf.d" / "99-multiboot.conf"
+        if config_path.is_symlink():
+            raise RuntimeError(f"Refusing to replace symlinked Fedora zram config: {config_path}")
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text("[zram0]\nzram-size = ram / 2\n", encoding="utf-8")
     else:
         raise ValueError(f"Unsupported distribution type for zram: {distro_type}")
 
