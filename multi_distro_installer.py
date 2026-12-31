@@ -2889,6 +2889,13 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
 def configure_alpine_openrc_services(target: Path, distro: DistroConfig, username: str):
     chroot_run(target, ["rc-update", "add", "networking", "boot"])
 
+    syslog_service = target / "etc" / "init.d" / "syslog"
+    if not syslog_service.is_file():
+        chroot_run(target, ["/sbin/apk", "add", "busybox-openrc"])
+    if not syslog_service.is_file():
+        raise FileNotFoundError(f"Alpine syslog OpenRC service is missing: {syslog_service}")
+    chroot_run(target, ["rc-update", "add", "syslog", "boot"])
+
     keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
     if not keymap.is_file():
         raise FileNotFoundError(f"Alpine US console keymap is missing: {keymap}")

@@ -216,6 +216,9 @@ class AdditiveInstallTests(unittest.TestCase):
             keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
             keymap.parent.mkdir(parents=True)
             keymap.touch()
+            syslog_service = target / "etc" / "init.d" / "syslog"
+            syslog_service.parent.mkdir(parents=True)
+            syslog_service.touch()
 
             with patch.object(installer, "chroot_run") as chroot_run:
                 installer.configure_alpine_openrc_services(target, installer.DISTROS["5"], "dev")
@@ -225,9 +228,32 @@ class AdditiveInstallTests(unittest.TestCase):
                 'KEYMAP="/usr/share/bkeymaps/us/us.bmap.gz"\n',
             )
             commands = [call.args[1] for call in chroot_run.call_args_list]
+            self.assertIn(["rc-update", "add", "syslog", "boot"], commands)
+            self.assertNotIn(["/sbin/apk", "add", "busybox-openrc"], commands)
             self.assertIn(["rc-update", "add", "loadkmap", "boot"], commands)
             self.assertFalse(any("setup-keymap" in command or "keymaps" in command for command in commands))
             self.assertFalse(any(command[:3] == ["rc-update", "add", "seatd"] for command in commands))
+
+    def test_alpine_openrc_setup_installs_missing_syslog_service(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
+            keymap.parent.mkdir(parents=True)
+            keymap.touch()
+            syslog_service = target / "etc" / "init.d" / "syslog"
+
+            def install_busybox_openrc(_target, command, **_kwargs):
+                if command == ["/sbin/apk", "add", "busybox-openrc"]:
+                    syslog_service.parent.mkdir(parents=True)
+                    syslog_service.touch()
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with patch.object(installer, "chroot_run", side_effect=install_busybox_openrc) as chroot_run:
+                installer.configure_alpine_openrc_services(target, installer.DISTROS["5"], "dev")
+
+            commands = [call.args[1] for call in chroot_run.call_args_list]
+            self.assertIn(["/sbin/apk", "add", "busybox-openrc"], commands)
+            self.assertIn(["rc-update", "add", "syslog", "boot"], commands)
 
     def test_alpine_sway_installs_and_enables_seatd_openrc_service(self):
         distro = installer.DISTROS["6"]
@@ -238,6 +264,9 @@ class AdditiveInstallTests(unittest.TestCase):
             keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
             keymap.parent.mkdir(parents=True)
             keymap.touch()
+            syslog_service = target / "etc" / "init.d" / "syslog"
+            syslog_service.parent.mkdir(parents=True)
+            syslog_service.touch()
 
             with patch.object(installer, "chroot_run") as chroot_run:
                 installer.configure_alpine_openrc_services(target, distro, "dev")
@@ -305,6 +334,9 @@ class AdditiveInstallTests(unittest.TestCase):
             keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
             keymap.parent.mkdir(parents=True)
             keymap.touch()
+            syslog_service = target / "etc" / "init.d" / "syslog"
+            syslog_service.parent.mkdir(parents=True)
+            syslog_service.touch()
 
             with patch.object(installer, "chroot_run") as chroot_run:
                 installer.configure_alpine_openrc_services(target, distro, "dev")
