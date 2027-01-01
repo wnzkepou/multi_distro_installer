@@ -3928,6 +3928,11 @@ def configure_flathub(target: Path):
 
 
 def configure_snapd(target: Path):
+    snap_mount = target / SNAP_CLASSIC_PATH.lstrip("/")
+    if snap_mount.is_symlink():
+        raise RuntimeError(f"Refusing to use a symlink as the Snap mount directory: {snap_mount}")
+    snap_mount.mkdir(parents=True, exist_ok=True)
+
     with chroot_env(target, mount_run=False, mount_efivars=False):
         chroot_run(target, ["systemctl", "enable", SNAPD_SOCKET])
 

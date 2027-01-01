@@ -16,6 +16,23 @@ import multiboot_maint
 
 
 class AdditiveInstallTests(unittest.TestCase):
+    def test_configure_snapd_creates_classic_mount_target_and_link(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+
+            with (
+                patch.object(installer, "chroot_env", return_value=nullcontext()),
+                patch.object(installer, "chroot_run") as chroot_run,
+            ):
+                installer.configure_snapd(target)
+
+            snap_mount = target / "var" / "lib" / "snapd" / "snap"
+            snap_link = target / "snap"
+            self.assertTrue(snap_mount.is_dir())
+            self.assertTrue(snap_link.is_symlink())
+            self.assertEqual(os.readlink(snap_link), installer.SNAP_CLASSIC_PATH)
+            chroot_run.assert_called_once_with(target, ["systemctl", "enable", installer.SNAPD_SOCKET])
+
     def test_configured_hostname_is_resolvable_from_target_hosts_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
