@@ -829,14 +829,16 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn("alpine-sway-autologin", inittab)
             autologin = target / "usr" / "local" / "sbin" / "alpine-sway-autologin"
             self.assertEqual(autologin.read_text(), "#!/bin/sh\nexec /bin/login -f dev\n")
-            profile = (target / "home" / "dev" / ".profile").read_text()
+            profile = (target / "home" / "dev" / ".zprofile").read_text()
             self.assertIn('exec dbus-run-session sway', profile)
+            self.assertFalse((target / "home" / "dev" / ".profile").exists())
 
     def test_alpine_xfce_configures_lightdm_session_without_autologin(self):
         distro = installer.DISTROS["5"]
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
 
+            installer.configure_alpine_sway_autologin(target, distro, "dev")
             installer.configure_alpine_xfce_session(target, distro, "dev")
 
             lightdm_conf = (
@@ -847,6 +849,8 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn("user-session=xfce", lightdm_conf)
             dmrc = (target / "home" / "dev" / ".dmrc").read_text()
             self.assertIn("Session=xfce", dmrc)
+            self.assertFalse((target / "home" / "dev" / ".zprofile").exists())
+            self.assertFalse((target / "usr" / "local" / "sbin" / "alpine-sway-autologin").exists())
 
     def test_alpine_xfce_openrc_enables_lightdm_and_session_dependencies(self):
         distro = installer.DISTROS["5"]

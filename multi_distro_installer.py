@@ -3527,7 +3527,7 @@ def configure_alpine_sway_autologin(target: Path, distro: DistroConfig, username
             )
         inittab.write_text("\n".join(lines).rstrip() + "\n")
 
-    profile = target / "home" / username / ".profile"
+    profile = target / "home" / username / ".zprofile"
     profile.parent.mkdir(parents=True, exist_ok=True)
     existing = profile.read_text() if profile.exists() else ""
     marker = "# multi-distro-installer: start sway on tty1"
