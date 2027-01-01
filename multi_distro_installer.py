@@ -111,6 +111,10 @@ DEBIAN_HYPERV_GPU_PACKAGES = (
     "hyperv-daemons",
     "xserver-xorg-video-fbdev",
 )
+DEBIAN_VMWARE_TOOLS_PACKAGES = (
+    "open-vm-tools",
+    "open-vm-tools-desktop",
+)
 DEBIAN_ROCM_PACKAGES = (
     "libamdhip64-5",
     "rocm-opencl-icd",
@@ -643,7 +647,7 @@ def available_debian_packages(target: Path, candidates: tuple[str, ...]) -> list
         else:
             unavailable.append(package)
     if unavailable:
-        print(f"Skipping unavailable Debian AMD/ROCm packages: {', '.join(unavailable)}")
+        print(f"Skipping unavailable Debian packages: {', '.join(unavailable)}")
     return available
 
 
@@ -4352,6 +4356,9 @@ def _bootstrap_distro(
             debian_amd_gpu_packages.extend(
                 available_debian_packages(target, DEBIAN_HYPERV_GPU_PACKAGES)
             )
+            debian_vmware_tools_packages = available_debian_packages(
+                target, DEBIAN_VMWARE_TOOLS_PACKAGES
+            )
             if install_rocm:
                 debian_rocm_packages: tuple[str, ...] = DEBIAN_ROCM_PACKAGES
                 if install_rocm_dev:
@@ -4406,6 +4413,7 @@ def _bootstrap_distro(
                     "command-not-found",
                     *debian_font_packages,
                     *debian_amd_gpu_packages,
+                    *debian_vmware_tools_packages,
                     "firefox",
                     distro["desktop"],
                     *distro.get("software_center_packages", []),

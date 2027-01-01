@@ -1754,8 +1754,18 @@ class AdditiveInstallTests(unittest.TestCase):
                 stack.enter_context(patch.object(installer, "run"))
                 stack.enter_context(patch.object(installer, "apply_debian_overlay"))
                 stack.enter_context(patch.object(installer, "chroot_env", return_value=nullcontext()))
-                stack.enter_context(patch.object(installer, "available_debian_packages", return_value=[]))
                 stack.enter_context(
+                    patch.object(
+                        installer,
+                        "available_debian_packages",
+                        side_effect=lambda _target, candidates: (
+                            list(candidates)
+                            if candidates == installer.DEBIAN_VMWARE_TOOLS_PACKAGES
+                            else []
+                        ),
+                    )
+                )
+                chroot_run = stack.enter_context(
                     patch.object(
                         installer,
                         "chroot_run",
@@ -1803,6 +1813,13 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertLess(events.index("chroot"), events.index("swap"))
             self.assertLess(events.index("post"), events.index("swap"))
             self.assertLess(events.index("swap"), events.index("fstab"))
+            debian_install = next(
+                call.args[1]
+                for call in chroot_run.call_args_list
+                if len(call.args) > 1 and "apt-get" in call.args[1] and "install" in call.args[1]
+            )
+            self.assertIn("open-vm-tools", debian_install)
+            self.assertIn("open-vm-tools-desktop", debian_install)
 
     def test_fedora_bootstrap_installs_rpmfusion_repositories(self):
         distro = next(item for item in installer.DISTROS.values() if item["type"] == "fedora")
