@@ -1,8 +1,6 @@
-import gzip
 import io
 import json
 import os
-import struct
 import subprocess
 import sys
 import tarfile
@@ -966,56 +964,6 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertFalse(any("setup-keymap" in command or "keymaps" in command for command in commands))
             self.assertFalse(any(command[:3] == ["rc-update", "add", "seatd"] for command in commands))
 
-    def test_alpine_console_font_maps_starship_glyph_and_is_enabled_at_boot(self):
-        distro = installer.DISTROS["5"]
-        self.assertIn("font-dejavu", distro["initial_packages"])
-        self.assertIn("consolefont-spleen", distro["initial_packages"])
-        self.assertIn("consolefont-spleen", installer.DISTROS["6"]["initial_packages"])
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target = Path(temp_dir)
-            source_font = target / "usr" / "share" / "consolefonts" / "spleen-8x16.psfu.gz"
-            source_font.parent.mkdir(parents=True)
-            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
-            keymap.parent.mkdir(parents=True)
-            keymap.touch()
-            syslog_service = target / "etc" / "init.d" / "syslog"
-            syslog_service.parent.mkdir(parents=True)
-            syslog_service.touch()
-            mappings = [b""] * 512
-            mappings[3] = struct.pack("<H", ord(">"))
-            mappings[10] = struct.pack("<H", ord("›"))
-            source_font.write_bytes(
-                gzip.compress(
-                    b"\x36\x04\x03\x10"
-                    + bytes(512 * 16)
-                    + b"\xff\xff".join(mappings)
-                    + b"\xff\xff"
-                )
-            )
-
-            installer.configure_alpine_console_font(target)
-            output_font = target / installer.ALPINE_CONSOLE_FONT_PATH.lstrip("/")
-            font_bytes = output_font.read_bytes()
-            unicode_table = font_bytes[4 + 512 * 16 :]
-            font_mappings = unicode_table.split(b"\xff\xff")
-            target_glyph = next(
-                index
-                for index, mapping in enumerate(font_mappings[:-1])
-                if struct.pack("<H", ord("❯")) in mapping
-            )
-            self.assertTrue(any(font_bytes[4 + target_glyph * 16 : 4 + (target_glyph + 1) * 16]))
-
-            service = target / "etc" / "init.d" / "consolefont"
-            self.assertIn(f"setfont {installer.ALPINE_CONSOLE_FONT_PATH}", service.read_text())
-            self.assertTrue(service.stat().st_mode & 0o111)
-
-            with patch.object(installer, "chroot_run") as chroot_run:
-                installer.configure_alpine_openrc_services(target, distro, "dev")
-
-        commands = [call.args[1] for call in chroot_run.call_args_list]
-        self.assertIn(["rc-update", "add", "consolefont", "boot"], commands)
-
     def test_alpine_openrc_setup_installs_missing_syslog_service(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
@@ -1102,6 +1050,9 @@ class AdditiveInstallTests(unittest.TestCase):
 
     def test_alpine_xfce_configures_lightdm_session_without_autologin(self):
         distro = installer.DISTROS["5"]
+        self.assertIn("font-dejavu", distro["initial_packages"])
+        self.assertNotIn("consolefont-spleen", distro["initial_packages"])
+        self.assertNotIn("consolefont-spleen", installer.DISTROS["6"]["initial_packages"])
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
 

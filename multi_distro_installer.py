@@ -2,7 +2,6 @@
 import argparse
 import errno
 import getpass
-import gzip
 import hashlib
 import json
 import os
@@ -163,7 +162,6 @@ ALPINE_ROCM_PACKAGES = (
 ALPINE_ROCM_DEV_PACKAGES = ("hipcc",)
 ALPINE_BRANCH = "v3.24"
 ALPINE_VERSION = "3.24.4"
-ALPINE_CONSOLE_FONT_PATH = "/usr/share/consolefonts/multiboot-spleen-8x16.psf"
 BOX64_RELEASE = "v0.4.6"
 BOX86_COMMIT = "bb716a2a6576cc06da811bf55e31e2f6f03b7596"
 EFI_PARTITION_END_MIB = 1025
@@ -3490,70 +3488,6 @@ def configure_secure_boot_module_signing(target: Path, distro: DistroConfig, mok
         chroot_run(target, ["/usr/local/sbin/akms-mok-sign", "all"])
 
 
-def build_alpine_console_font(source_font: Path, output_font: Path) -> None:
-    font = bytearray(gzip.decompress(source_font.read_bytes()))
-    if len(font) < 4 or font[:2] != b"\x36\x04":
-        raise RuntimeError(f"Unsupported PSF console font format: {source_font}")
-    mode, charsize = font[2], font[3]
-    if mode & 0x03 != 0x03:
-        raise RuntimeError(f"PSF font does not contain a 512-glyph Unicode table: {source_font}")
-    glyph_count = 512
-    glyph_data_end = 4 + glyph_count * charsize
-    if len(font) <= glyph_data_end:
-        raise RuntimeError(f"PSF font is missing its Unicode table: {source_font}")
-    mappings = bytes(font[glyph_data_end:]).split(b"\xff\xff")
-    if len(mappings) != glyph_count + 1 or mappings[-1]:
-        raise RuntimeError(f"PSF font has a malformed Unicode table: {source_font}")
-
-    target_codepoint = struct.pack("<H", ord("❯"))
-    if any(target_codepoint in mapping for mapping in mappings[:-1]):
-        output = bytes(font)
-    else:
-        # PSF1 has unused glyphs; assign one to U+276F for the text console.
-        try:
-            glyph_index = next(index for index, mapping in enumerate(mappings[:-1]) if not mapping)
-        except StopIteration as exc:
-            raise RuntimeError(f"PSF font has no unused glyph slot for U+276F: {source_font}") from exc
-
-        if charsize != 16:
-            raise RuntimeError(f"Unexpected 8x16 PSF glyph size in {source_font}: {charsize} bytes")
-        glyph = bytes(
-            (0x00, 0x00, 0x18, 0x1C, 0x0E, 0x07, 0x03, 0x01,
-             0x01, 0x03, 0x07, 0x0E, 0x1C, 0x18, 0x00, 0x00)
-        )
-        glyph_start = 4 + glyph_index * charsize
-        font[glyph_start : glyph_start + charsize] = glyph
-        mappings[glyph_index] += target_codepoint
-        output = (
-            font[:glyph_data_end]
-            + b"\xff\xff".join(mappings[:-1])
-            + b"\xff\xff"
-        )
-
-    output_font.parent.mkdir(parents=True, exist_ok=True)
-    output_font.write_bytes(output)
-    output_font.chmod(0o644)
-
-
-def configure_alpine_console_font(target: Path) -> None:
-    source_font = target / "usr" / "share" / "consolefonts" / "spleen-8x16.psfu.gz"
-    output_font = target / ALPINE_CONSOLE_FONT_PATH.lstrip("/")
-    build_alpine_console_font(source_font, output_font)
-
-    service = target / "etc" / "init.d" / "consolefont"
-    service.write_text(
-        "#!/sbin/openrc-run\n"
-        'description="Load the console font with the Starship prompt glyph"\n'
-        "depend() { need localmount; }\n"
-        "start() {\n"
-        '    ebegin "Loading console font"\n'
-        f"    /usr/bin/setfont {ALPINE_CONSOLE_FONT_PATH}\n"
-        "    eend $?\n"
-        "}\n"
-    )
-    service.chmod(0o755)
-
-
 def configure_alpine_openrc_services(target: Path, distro: DistroConfig, username: str):
     chroot_run(target, ["rc-update", "add", "networking", "boot"])
 
@@ -3571,8 +3505,6 @@ def configure_alpine_openrc_services(target: Path, distro: DistroConfig, usernam
     loadkmap_conf.parent.mkdir(parents=True, exist_ok=True)
     loadkmap_conf.write_text('KEYMAP="/usr/share/bkeymaps/us/us.bmap.gz"\n')
     chroot_run(target, ["rc-update", "add", "loadkmap", "boot"])
-    if (target / "etc" / "init.d" / "consolefont").is_file():
-        chroot_run(target, ["rc-update", "add", "consolefont", "boot"])
 
     chroot_run(target, ["rc-update", "add", "udev", "boot"], check=False)
     chroot_run(target, ["rc-update", "add", "udev-trigger", "boot"], check=False)
@@ -3933,7 +3865,6 @@ def configure_post_chroot(
             configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
             configure_libvirt_images_access(target, uname)
-            configure_alpine_console_font(target)
             configure_alpine_openrc_services(target, distro, uname)
             sudoers_dropin = target / "etc" / "sudoers.d" / "10-wheel"
             sudoers_dropin.parent.mkdir(parents=True, exist_ok=True)
