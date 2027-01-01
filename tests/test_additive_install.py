@@ -980,6 +980,8 @@ class AdditiveInstallTests(unittest.TestCase):
     def test_alpine_sway_installs_and_enables_seatd_openrc_service(self):
         distro = installer.DISTROS["6"]
         self.assertIn("seatd-openrc", distro["initial_packages"])
+        self.assertIn("elogind", distro["initial_packages"])
+        self.assertIn("elogind-openrc", distro["initial_packages"])
 
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
@@ -994,6 +996,7 @@ class AdditiveInstallTests(unittest.TestCase):
                 installer.configure_alpine_openrc_services(target, distro, "dev")
 
         commands = [call.args[1] for call in chroot_run.call_args_list]
+        self.assertIn(["rc-update", "add", "elogind", "default"], commands)
         self.assertIn(["rc-update", "add", "seatd", "default"], commands)
         self.assertIn(["rc-update", "add", "dbus", "default"], commands)
         self.assertIn(["usermod", "-aG", "seat", "dev"], commands)
@@ -1032,6 +1035,7 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertEqual(autologin.read_text(), "#!/bin/sh\nexec /bin/login -f dev\n")
             profile = (target / "home" / "dev" / ".zprofile").read_text()
             self.assertIn('exec dbus-run-session sway', profile)
+            self.assertIn('[ -n "${XDG_RUNTIME_DIR:-}" ]', profile)
             self.assertFalse((target / "home" / "dev" / ".profile").exists())
 
     def test_alpine_xfce_configures_lightdm_session_without_autologin(self):
@@ -1818,7 +1822,6 @@ class AdditiveInstallTests(unittest.TestCase):
                 for call in chroot_run.call_args_list
                 if len(call.args) > 1 and "apt-get" in call.args[1] and "install" in call.args[1]
             )
-            self.assertIn("open-vm-tools", debian_install)
             self.assertIn("open-vm-tools-desktop", debian_install)
 
     def test_fedora_bootstrap_installs_rpmfusion_repositories(self):

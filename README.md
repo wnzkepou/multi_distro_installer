@@ -21,7 +21,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 - Flatpak & Flathub: Installs Flatpak on Fedora, Debian, and Alpine, and enables the system-wide Flathub remote for each installation.
 - Snap: Installs `snapd`, enables `snapd.socket`, and configures the `/snap` classic path on Fedora and Debian; maintenance can apply this to existing systems.
 - Desktop Software Stores: Selects GNOME Software or Plasma Discover per desktop, with Flatpak/Snap backends where packaged. Fedora's GNOME Software build includes Flatpak support but does not package its Snap plugin. Chrooted commands temporarily use the host DNS resolver; if Flathub is still unreachable, the installer warns and continues without registering the remote.
-- VMware Fusion guests: Debian installs `open-vm-tools` and `open-vm-tools-desktop` when available, enabling VMware guest integration including desktop clipboard and display support.
+- VMware Fusion guests: Debian installs `open-vm-tools-desktop` when available, enabling VMware guest integration including desktop clipboard and display support.
 - Debian Firefox: Enables ExtRepo's `contrib` and `non-free` policies in `/etc/extrepo/config.yaml`, then enables the Mozilla repository and installs its `firefox` package on both Debian desktop variants, replacing `firefox-esr`; maintenance can apply the change to existing Debian systems.
 - Firefox H.264 playback: Installs RPM Fusion's full `ffmpeg` build on Fedora (swapping `ffmpeg-free` when present) and Debian's `ffmpeg` package. If Fedora repositories are unreachable, installation continues with a warning and without full H.264 support; maintenance action 13 can retry later. Alpine does not include Firefox in this installer. Maintenance can configure existing Fedora and Debian systems.
 - Alpine Network: Configures `eth0` for DHCP and enables OpenRC networking at boot so installed Alpine systems have network connectivity.
@@ -53,7 +53,7 @@ Designed for users who frequently switch across Linux distributions (Fedora, Deb
 | `debian_gnome` | Debian GNOME | GNOME | `systemd` / `glibc` | `debian_gnome/@gdm3` |
 | `debian_kde` | Debian KDE | KDE Plasma | `systemd` / `glibc` | `debian_kde/@sddm` |
 | `alpine_xfce` | Alpine Linux | XFCE4 | `OpenRC` / `musl` | *(Root-contained)* |
-| `alpine_sway` | Alpine Linux | Sway (Wayland + `seatd`) | `OpenRC` / `musl` | *(TTY / `seatd`)* |
+| `alpine_sway` | Alpine Linux | Sway (Wayland + `seatd`/`elogind`) | `OpenRC` / `musl` | *(TTY / `seatd`)* |
 | `android_aosp` | Android (AOSP / LineageOS) | Android UI | Android | Dedicated GPT partitions |
 
 ## Disk Partition & Btrfs Subvolume Architecture

@@ -3509,6 +3509,7 @@ def configure_alpine_openrc_services(target: Path, distro: DistroConfig, usernam
         chroot_run(target, ["rc-update", "add", "lightdm", "default"], check=False)
     if distro["id"] == "alpine_sway":
         chroot_run(target, ["usermod", "-aG", "seat", username], check=False)
+        chroot_run(target, ["rc-update", "add", "elogind", "default"])
         chroot_run(target, ["rc-update", "add", "seatd", "default"])
         chroot_run(target, ["rc-update", "add", "dbus", "default"], check=False)
 
@@ -3599,7 +3600,7 @@ def configure_alpine_sway_autologin(target: Path, distro: DistroConfig, username
         startup = (
             f"\n{marker}\n"
             'if [ "$(tty)" = "/dev/tty1" ] && [ -z "${WAYLAND_DISPLAY:-}" ] '
-            '&& command -v sway >/dev/null 2>&1; then\n'
+            '&& [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v sway >/dev/null 2>&1; then\n'
             "    exec dbus-run-session sway\n"
             "fi\n"
         )

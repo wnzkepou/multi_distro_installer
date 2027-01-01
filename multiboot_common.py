@@ -143,7 +143,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "name": "Alpine Sway",
         "type": "alpine",
         "desktop": "sway swaylock swayidle foot waybar wmenu seatd",
-        "initial_packages": ["seatd-openrc"],
+        "initial_packages": ["seatd-openrc", "elogind", "elogind-openrc"],
         "dm": None,
         "dm_subvol": None,
         "dm_mount": None,
