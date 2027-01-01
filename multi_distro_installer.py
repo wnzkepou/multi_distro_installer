@@ -63,6 +63,11 @@ STARSHIP_X86_64_URL = (
     "starship-x86_64-unknown-linux-gnu.tar.gz"
 )
 STARSHIP_X86_64_SHA256 = "354eb37cf2e7ccbaead900d07e7b2f20e3e981ad0b2e6ea1390572fc5cb1d136"
+STARSHIP_AARCH64_URL = (
+    f"https://github.com/starship/starship/releases/download/v{STARSHIP_VERSION}/"
+    "starship-aarch64-unknown-linux-musl.tar.gz"
+)
+STARSHIP_AARCH64_SHA256 = "d29296faadd11db877086492dca0a3e8bb042ddaf9c3501323102a35ea20a499"
 FONT_POLICY_MICROSOFT = "microsoft"
 FONT_POLICY_ALTERNATIVES = "alternatives"
 
@@ -311,12 +316,20 @@ def ensure_fedora_rpmfusion_gpg_keys(target: Path, release: str):
 
 
 def install_fedora_starship(target: Path, fedora_arch: str):
-    if fedora_arch != "x86_64":
+    if fedora_arch == "x86_64":
+        target_triple = "x86_64-unknown-linux-gnu"
+        url = STARSHIP_X86_64_URL
+        sha256 = STARSHIP_X86_64_SHA256
+    elif fedora_arch == "aarch64":
+        target_triple = "aarch64-unknown-linux-musl"
+        url = STARSHIP_AARCH64_URL
+        sha256 = STARSHIP_AARCH64_SHA256
+    else:
         print(f"[WARN] Skipping optional Starship installation; no pinned Fedora binary for {fedora_arch}.")
         return
 
-    archive_path = CACHE_DIR / f"starship-v{STARSHIP_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-    download_verified_file(STARSHIP_X86_64_URL, archive_path, STARSHIP_X86_64_SHA256)
+    archive_path = CACHE_DIR / f"starship-v{STARSHIP_VERSION}-{target_triple}.tar.gz"
+    download_verified_file(url, archive_path, sha256)
     with tarfile.open(archive_path, "r:gz") as archive:
         try:
             member = archive.getmember("starship")

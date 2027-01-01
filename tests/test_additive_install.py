@@ -1905,7 +1905,7 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("polkit", base_dnf_command)
         self.assertIn("polkit-pkla-compat", base_dnf_command)
 
-    def test_fedora_starship_binary_is_verified_and_installed_atomically(self):
+    def test_fedora_starship_binaries_are_verified_and_installed_atomically(self):
         archive_buffer = io.BytesIO()
         with tarfile.open(fileobj=archive_buffer, mode="w:gz") as archive:
             content = b"starship binary"
@@ -1914,33 +1914,53 @@ class AdditiveInstallTests(unittest.TestCase):
             archive.addfile(member, io.BytesIO(content))
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            cache_dir = Path(temp_dir) / "cache"
-            target = Path(temp_dir) / "target"
-
             def cache_release(_url, destination, _sha256):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(archive_buffer.getvalue())
 
-            with (
-                patch.object(installer, "CACHE_DIR", cache_dir),
-                patch.object(installer, "download_verified_file", side_effect=cache_release) as download,
-            ):
-                installer.install_fedora_starship(target, "x86_64")
-
-            starship = target / "usr" / "local" / "bin" / "starship"
-            self.assertEqual(starship.read_bytes(), b"starship binary")
-            if os.name != "nt":
-                self.assertTrue(starship.stat().st_mode & 0o111)
-            download.assert_called_once_with(
-                installer.STARSHIP_X86_64_URL,
-                cache_dir / f"starship-v{installer.STARSHIP_VERSION}-x86_64-unknown-linux-gnu.tar.gz",
-                installer.STARSHIP_X86_64_SHA256,
+            assets = (
+                (
+                    "x86_64",
+                    "x86_64-unknown-linux-gnu",
+                    installer.STARSHIP_X86_64_URL,
+                    installer.STARSHIP_X86_64_SHA256,
+                ),
+                (
+                    "aarch64",
+                    "aarch64-unknown-linux-musl",
+                    installer.STARSHIP_AARCH64_URL,
+                    installer.STARSHIP_AARCH64_SHA256,
+                ),
             )
+            for architecture, target_triple, url, sha256 in assets:
+                with self.subTest(architecture=architecture):
+                    arch_dir = Path(temp_dir) / architecture
+                    cache_dir = arch_dir / "cache"
+                    target = arch_dir / "target"
+                    with (
+                        patch.object(installer, "CACHE_DIR", cache_dir),
+                        patch.object(
+                            installer,
+                            "download_verified_file",
+                            side_effect=cache_release,
+                        ) as download,
+                    ):
+                        installer.install_fedora_starship(target, architecture)
+
+                    starship = target / "usr" / "local" / "bin" / "starship"
+                    self.assertEqual(starship.read_bytes(), b"starship binary")
+                    if os.name != "nt":
+                        self.assertTrue(starship.stat().st_mode & 0o111)
+                    download.assert_called_once_with(
+                        url,
+                        cache_dir / f"starship-v{installer.STARSHIP_VERSION}-{target_triple}.tar.gz",
+                        sha256,
+                    )
 
     def test_fedora_starship_is_optional_on_unsupported_architectures(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             with patch.object(installer, "download_verified_file") as download:
-                installer.install_fedora_starship(Path(temp_dir), "aarch64")
+                installer.install_fedora_starship(Path(temp_dir), "s390x")
 
         download.assert_not_called()
 
