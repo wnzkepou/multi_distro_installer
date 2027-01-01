@@ -972,6 +972,25 @@ def prompt_mok_enrollment_password() -> str:
         print("Passwords did not match or were empty.")
 
 
+def prompt_mok_key_paths(
+    mok_import_dir: Path | None = None,
+    mok_backup_dir: Path | None = None,
+) -> tuple[Path | None, Path | None]:
+    if mok_import_dir is None:
+        import_value = input(
+            "MOK import directory containing MOK.key, MOK.crt, and MOK.der (blank to reuse/generate): "
+        )
+        mok_import_dir = Path(import_value.strip()).expanduser() if import_value.strip() else None
+    if mok_import_dir is not None:
+        load_mok_keyset(mok_import_dir)
+    if mok_backup_dir is None:
+        backup_value = input("Backup directory for the selected MOK key set (blank to skip): ")
+        mok_backup_dir = Path(backup_value.strip()).expanduser() if backup_value.strip() else None
+    if mok_backup_dir is not None:
+        validate_mok_backup_directory(mok_backup_dir)
+    return mok_import_dir, mok_backup_dir
+
+
 def load_install_config(config_path: Path) -> dict:
     if not config_path.is_file():
         raise FileNotFoundError(f"Install configuration does not exist: {config_path}")
@@ -1018,7 +1037,16 @@ def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict
             raise ValueError("Linux installs require a root password")
     if not isinstance(mok_password, str):
         raise ValueError("Install configuration requires a MOK password")
-    if not mok_password and mok_enrollment_password_required():
+    mok_import_dir = str(config.get("mok_import_dir") or "").strip()
+    mok_backup_dir = str(config.get("mok_backup_dir") or "").strip()
+    if mok_import_dir:
+        selected_mok = load_mok_keyset(Path(mok_import_dir).expanduser())
+        needs_mok_password = not mok_certificate_is_enrolled(selected_mok["der"])
+    else:
+        needs_mok_password = mok_enrollment_password_required()
+    if mok_backup_dir:
+        validate_mok_backup_directory(Path(mok_backup_dir).expanduser())
+    if not mok_password and needs_mok_password:
         raise ValueError("Install configuration requires a MOK password unless its MOK is already enrolled")
 
     font_policy = FONT_POLICY_MICROSOFT if config.get("install_ms_fonts") is True else FONT_POLICY_ALTERNATIVES
@@ -1029,6 +1057,8 @@ def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict
         "password": user_password or "",
         "root_password": root_password or "",
         "mok_password": mok_password,
+        "mok_import_dir": mok_import_dir,
+        "mok_backup_dir": mok_backup_dir,
         "uid": 1000,
         "gid": 1000,
     }
@@ -1257,6 +1287,99 @@ def find_existing_local_mok() -> dict[str, Path] | None:
     return None
 
 
+def load_mok_keyset(directory: Path) -> dict[str, Path]:
+    directory = directory.expanduser()
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"MOK import path must be a non-symlink directory: {directory}")
+    files = {name: directory / name for name in ("MOK.key", "MOK.crt", "MOK.der")}
+    for name, path in files.items():
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"MOK import directory must contain a regular, non-symlink {name}: {path}")
+
+    resolved = {name: path.resolve(strict=True) for name, path in files.items()}
+
+    def openssl_bytes(args: list[str], *, description: str, input_bytes: bytes = b"") -> bytes:
+        result = subprocess.run(
+            ["openssl", *args],
+            input=input_bytes,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.decode(errors="replace").strip()
+            raise ValueError(f"Invalid MOK {description}: {detail or 'OpenSSL validation failed'}")
+        return result.stdout
+
+    cert_der = openssl_bytes(
+        ["x509", "-in", str(resolved["MOK.crt"]), "-outform", "DER"],
+        description="certificate",
+    )
+    if cert_der != resolved["MOK.der"].read_bytes():
+        raise ValueError("MOK.der does not match the PEM certificate in MOK.crt")
+
+    key_public = openssl_bytes(
+        ["pkey", "-in", str(resolved["MOK.key"]), "-pubout", "-outform", "DER"],
+        description="private key",
+    )
+    cert_public_pem = openssl_bytes(
+        ["x509", "-in", str(resolved["MOK.crt"]), "-pubkey", "-noout"],
+        description="certificate public key",
+    )
+    cert_public = openssl_bytes(
+        ["pkey", "-pubin", "-outform", "DER"],
+        input_bytes=cert_public_pem,
+        description="certificate public key",
+    )
+    if key_public != cert_public:
+        raise ValueError("MOK.key does not match the public key in MOK.crt")
+    return {"key": resolved["MOK.key"], "crt": resolved["MOK.crt"], "der": resolved["MOK.der"]}
+
+
+def validate_mok_backup_directory(directory: Path) -> Path:
+    directory = directory.expanduser()
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"MOK backup path must be an existing, non-symlink directory: {directory}")
+    return directory.resolve(strict=True)
+
+
+def backup_mok_keyset(mok: dict[str, Path], directory: Path) -> Path:
+    backup_root = validate_mok_backup_directory(directory)
+    digest = hashlib.sha256(mok["der"].read_bytes()).hexdigest()
+    destination = backup_root / f"MOK-{digest}"
+    files = {"MOK.key": mok["key"], "MOK.crt": mok["crt"], "MOK.der": mok["der"]}
+    if destination.exists() or destination.is_symlink():
+        if destination.is_symlink() or not destination.is_dir():
+            raise FileExistsError(f"Refusing to overwrite existing MOK backup path: {destination}")
+        if all(
+            (destination / name).is_file()
+            and not (destination / name).is_symlink()
+            and (destination / name).read_bytes() == source.read_bytes()
+            for name, source in files.items()
+        ):
+            if (
+                stat.S_IMODE(destination.stat().st_mode) != 0o700
+                or stat.S_IMODE((destination / "MOK.key").stat().st_mode) != 0o600
+            ):
+                raise PermissionError(f"Existing MOK backup permissions are not secure: {destination}")
+            print(f"[INFO] This MOK is already backed up at {destination}; leaving it unchanged.")
+            return destination
+        raise FileExistsError(f"Refusing to overwrite an incomplete or different MOK backup: {destination}")
+
+    destination.mkdir(mode=0o700)
+    complete = False
+    try:
+        os.chmod(destination, 0o700)
+        for name, source in files.items():
+            shutil.copyfile(source, destination / name)
+        os.chmod(destination / "MOK.key", 0o600)
+        complete = True
+    finally:
+        if not complete:
+            shutil.rmtree(destination)
+    print(f"[INFO] Backed up the selected MOK key set to {destination}.")
+    return destination
+
+
 def mok_certificate_is_enrolled(certificate: Path) -> bool:
     result = subprocess.run(
         ["mokutil", "--test-key", str(certificate)],
@@ -1267,8 +1390,8 @@ def mok_certificate_is_enrolled(certificate: Path) -> bool:
     return result.returncode == 0
 
 
-def mok_enrollment_password_required() -> bool:
-    mok = find_existing_local_mok()
+def mok_enrollment_password_required(mok_import_dir: Path | None = None) -> bool:
+    mok = load_mok_keyset(mok_import_dir) if mok_import_dir is not None else find_existing_local_mok()
     return mok is None or not mok_certificate_is_enrolled(mok["der"])
 
 
@@ -1282,8 +1405,19 @@ def queue_mok_enrollment_if_needed(mok: dict[str, Path], password: str) -> None:
     run(["mokutil", "--import", str(mok["der"])], input_text=f"{password}\n{password}\n", check=False)
 
 
-def generate_local_mok() -> dict[str, Path]:
-    """Reuses the cached/live MOK when available, otherwise generates a new local key."""
+def generate_local_mok(
+    mok_import_dir: Path | None = None,
+    mok_backup_dir: Path | None = None,
+) -> dict[str, Path]:
+    """Selects an imported MOK, reuses the cached/live key, or creates and optionally backs up one."""
+    if mok_import_dir is not None:
+        mok = load_mok_keyset(mok_import_dir)
+        if mok_backup_dir is not None:
+            backup_mok_keyset(mok, mok_backup_dir)
+        return mok
+    if mok_backup_dir is not None:
+        validate_mok_backup_directory(mok_backup_dir)
+
     MOK_DIR.mkdir(parents=True, exist_ok=True)
     mok_key = MOK_DIR / "MOK.key"
     mok_crt = MOK_DIR / "MOK.crt"
@@ -1319,7 +1453,10 @@ def generate_local_mok() -> dict[str, Path]:
         run(["openssl", "x509", "-outform", "DER", "-in", str(mok_crt), "-out", str(mok_der)])
         mok_key.chmod(0o600)
 
-    return {"key": mok_key, "crt": mok_crt, "der": mok_der}
+    mok = {"key": mok_key, "crt": mok_crt, "der": mok_der}
+    if mok_backup_dir is not None:
+        backup_mok_keyset(mok, mok_backup_dir)
+    return mok
 
 
 def check_and_wipe_disk(disk: str, *, confirmed: bool = False):
@@ -1663,6 +1800,52 @@ def validate_resumable_install_targets(top_mnt: Path, selected_distros: list[Dis
             print(f"[RESUME] Found an incomplete {distro['name']} install root without its UID 1000 user.")
             continue
         print(f"[RESUME] Reusing incomplete {distro['name']} subvolumes in {os_dir}.")
+
+
+def installed_distro_ids(top_mnt: Path) -> set[str]:
+    release_markers = {
+        "fedora": ("etc/fedora-release",),
+        "debian": ("etc/debian_version",),
+        "alpine": ("etc/alpine-release",),
+    }
+    installed: set[str] = set()
+    for distro in DISTROS.values():
+        if distro["type"] not in release_markers:
+            continue
+        root = top_mnt / distro["id"] / "@"
+        if root.is_symlink() or not root.is_dir():
+            continue
+        if not any((root / marker).is_file() for marker in release_markers[distro["type"]]):
+            continue
+        passwd_file = root / "etc" / "passwd"
+        if not passwd_file.is_file():
+            continue
+        has_initial_user = any(
+            len(fields := line.split(":")) > 2 and fields[2] == "1000"
+            for line in passwd_file.read_text(encoding="utf-8").splitlines()
+        )
+        if has_initial_user and not is_incomplete_distrobox_setup(root, distro["id"]):
+            installed.add(distro["id"])
+    return installed
+
+
+def discover_installed_distro_ids(disk: str) -> set[str]:
+    _, _, p_btrfs, _ = existing_fedora_partitions(disk)
+    top_mnt = MOUNT_ROOT / "gui_pool_probe"
+    if top_mnt.is_symlink():
+        raise RuntimeError(f"Refusing to inspect the selected pool through a symlink: {top_mnt}")
+    top_mnt.mkdir(parents=True, exist_ok=True)
+    if os.path.ismount(top_mnt):
+        raise RuntimeError(f"Refusing to inspect the selected pool because {top_mnt} is already mounted.")
+    mounted = False
+    try:
+        run(["mount", "-o", "ro,subvolid=5", p_btrfs, str(top_mnt)])
+        mounted = True
+        verify_existing_installation_pool(top_mnt)
+        return installed_distro_ids(top_mnt)
+    finally:
+        if mounted and os.path.ismount(top_mnt):
+            run(["umount", str(top_mnt)])
 
 
 def create_single_os_subvolumes(top_mnt: Path, distro: DistroConfig):
@@ -4232,6 +4415,47 @@ def refind_has_matching_mok(refind_dir: Path, mok_der: Path) -> bool:
     return installed_mok.is_file() and mok_der.is_file() and installed_mok.read_bytes() == mok_der.read_bytes()
 
 
+def installed_pool_mok_mismatches(p_btrfs: str, mok_der: Path) -> list[str]:
+    top_mnt = MOUNT_ROOT / "mok_probe"
+    if top_mnt.is_symlink():
+        raise RuntimeError(f"Refusing to inspect installed MOKs through a symlink: {top_mnt}")
+    top_mnt.mkdir(parents=True, exist_ok=True)
+    if os.path.ismount(top_mnt):
+        raise RuntimeError(f"Refusing to inspect installed MOKs because {top_mnt} is already mounted.")
+    mismatches: list[str] = []
+    mounted = False
+    try:
+        run(["mount", "-o", "ro,subvolid=5", p_btrfs, str(top_mnt)])
+        mounted = True
+        installed_roots = [(os_id, top_mnt / os_id / "@") for os_id in installed_distro_ids(top_mnt)]
+        fedora_root = top_mnt / "root"
+        fedora_passwd = fedora_root / "etc" / "passwd"
+        if (
+            not fedora_root.is_symlink()
+            and (fedora_root / "etc" / "fedora-release").is_file()
+            and fedora_passwd.is_file()
+            and any(
+                len(fields := line.split(":")) > 2 and fields[2] == "1000"
+                for line in fedora_passwd.read_text(encoding="utf-8").splitlines()
+            )
+        ):
+            installed_roots.append(("root", fedora_root))
+        for os_id, root in installed_roots:
+            installed_mok_dir = root / "etc" / "secureboot-mok"
+            installed_der = installed_mok_dir / "MOK.der"
+            if not installed_mok_dir.exists() and not installed_mok_dir.is_symlink():
+                continue
+            if installed_mok_dir.is_symlink() or installed_der.is_symlink() or not installed_der.is_file():
+                mismatches.append(os_id)
+                continue
+            if installed_der.read_bytes() != mok_der.read_bytes():
+                mismatches.append(os_id)
+    finally:
+        if mounted and os.path.ismount(top_mnt):
+            run(["umount", str(top_mnt)])
+    return mismatches
+
+
 def setup_refind_and_shim(
     disk: str,
     p_efi: str,
@@ -4246,6 +4470,7 @@ def setup_refind_and_shim(
     arch = get_arch_spec()
     sfx = arch["efi_suffix"]
     print(f"\n=== Installing Official {arch['family']} Shim + MOK-Signed rEFInd Bootloader ===")
+    installed_mismatches = installed_pool_mok_mismatches(p_btrfs, mok["der"]) if additive else []
     efi_mnt = MOUNT_ROOT / "efi_setup"
     efi_mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", p_efi, str(efi_mnt)])
@@ -4298,6 +4523,26 @@ def setup_refind_and_shim(
         run(["umount", str(efi_mnt)])
         sys.exit("Error: EFI/refind contains files but no installer-owned refind.conf; refusing to overwrite it.")
 
+    existing_shared_assets = refind_dir.is_dir() and any(refind_dir.iterdir())
+    preserve_shared_signed_assets = additive and existing_shared_assets and (
+        bool(installed_mismatches) or not refind_has_matching_mok(refind_dir, mok["der"])
+    )
+    if preserve_shared_signed_assets:
+        signed_refind = refind_dir / grub_name
+        if not signed_refind.is_file():
+            run(["umount", str(efi_mnt)])
+            raise RuntimeError(
+                "The existing rEFInd installation uses a different or unknown MOK, and its signed loader "
+                "is missing; refusing to replace shared Secure Boot assets."
+            )
+        if installed_mismatches:
+            print(
+                "[INFO] Existing distro MOKs differ from the selected key "
+                f"({', '.join(installed_mismatches)}); preserving shared signed EFI assets."
+            )
+        else:
+            print("[INFO] Existing shared EFI assets use a different or unknown MOK; preserving them.")
+
     refind_dir.mkdir(parents=True, exist_ok=True)
     if not additive:
         boot_fallback_dir.mkdir(parents=True, exist_ok=True)
@@ -4307,7 +4552,7 @@ def setup_refind_and_shim(
     boot_mnt = MOUNT_ROOT / "boot_setup"
     boot_mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", p_boot, str(boot_mnt)])
-    fedora_files: set[Path] = set()
+    fedora_files: set[tuple[str, Path]] = set()
     for entry in boot_entries:
         if entry["distro"]["type"] != "fedora":
             continue
@@ -4315,9 +4560,11 @@ def setup_refind_and_shim(
             if image:
                 source = boot_mnt / Path(image).name
                 if source.is_file():
-                    fedora_files.add(source)
-    for source in sorted(fedora_files):
-        copy_efi_file(source, fedora_efi_dir / source.name)
+                    fedora_files.add((entry["distro"]["id"], source))
+    for distro_id, source in sorted(fedora_files):
+        target_dir = fedora_efi_dir / distro_id if additive else fedora_efi_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        copy_efi_file(source, target_dir / source.name)
 
     refind_bin, btrfs_drv_src = locate_refind_assets()
     if not refind_bin:
@@ -4328,34 +4575,40 @@ def setup_refind_and_shim(
 
     drivers_dst = refind_dir / f"drivers_{sfx}"
     drivers_dst.mkdir(parents=True, exist_ok=True)
-    if btrfs_drv_src and btrfs_drv_src.exists():
+    if not preserve_shared_signed_assets and btrfs_drv_src and btrfs_drv_src.exists():
         copy_efi_file(btrfs_drv_src, drivers_dst / f"btrfs_{sfx}.efi")
 
     signed_refind = refind_dir / grub_name
-    run(
-        [
-            "sbsign",
-            "--key",
-            str(mok["key"]),
-            "--cert",
-            str(mok["crt"]),
-            "--output",
-            str(signed_refind),
-            str(refind_bin),
-        ]
-    )
-    copy_efi_file(shim_src, refind_dir / shim_name)
+    if not preserve_shared_signed_assets:
+        run(
+            [
+                "sbsign",
+                "--key",
+                str(mok["key"]),
+                "--cert",
+                str(mok["crt"]),
+                "--output",
+                str(signed_refind),
+                str(refind_bin),
+            ]
+        )
+    refind_shim = refind_dir / shim_name
+    if not preserve_shared_signed_assets or not refind_shim.is_file():
+        copy_efi_file(shim_src, refind_shim)
     if not additive:
         copy_efi_file(shim_src, boot_fallback_dir / boot_fallback_name)
         copy_efi_file(signed_refind, boot_fallback_dir / grub_name)
     if mm_src and mm_src.exists():
-        copy_efi_file(mm_src, refind_dir / mm_name)
+        refind_mm = refind_dir / mm_name
+        if not preserve_shared_signed_assets or not refind_mm.is_file():
+            copy_efi_file(mm_src, refind_mm)
         if not additive:
             copy_efi_file(mm_src, boot_fallback_dir / mm_name)
-    copy_efi_file(mok["der"], refind_dir / "MOK.der" if additive else efi_mnt / "MOK.der")
+    if not preserve_shared_signed_assets:
+        copy_efi_file(mok["der"], refind_dir / "MOK.der" if additive else efi_mnt / "MOK.der")
 
     btrfs_drv = drivers_dst / f"btrfs_{sfx}.efi"
-    if btrfs_drv.exists():
+    if btrfs_drv.exists() and not preserve_shared_signed_assets:
         run(
             [
                 "sbsign",
@@ -4393,8 +4646,9 @@ def setup_refind_and_shim(
             )
             kernel_name = Path(kernel).name
             initrd_name = Path(initrd).name
-            kernel = f"/EFI/refind/fedora/{kernel_name}"
-            initrd = f"/EFI/refind/fedora/{initrd_name}"
+            kernel_directory = f"/EFI/refind/fedora/{did}" if additive else "/EFI/refind/fedora"
+            kernel = f"{kernel_directory}/{kernel_name}"
+            initrd = f"{kernel_directory}/{initrd_name}"
         elif dtype == "debian":
             volume_id = partuuid_btrfs
             options = (
@@ -4478,10 +4732,13 @@ def setup_refind_and_shim(
     # installations that already existed on the same or another disk.
     import multiboot_maint as maintenance
 
-    try:
-        maintenance.sync_existing_systems_for_installer(p_efi, p_boot, p_btrfs)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-        print(f"Warning: Existing OS rEFInd sync failed: {exc}")
+    if additive and installed_mismatches:
+        print("[INFO] Skipping automatic existing-system sync to leave systems using other MOKs untouched.")
+    else:
+        try:
+            maintenance.sync_existing_systems_for_installer(p_efi, p_boot, p_btrfs)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Warning: Existing OS rEFInd sync failed: {exc}")
 
 
 def install_selected_android(
@@ -4514,6 +4771,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--add-to-existing",
         action="store_true",
         help="Add systems to an existing Fedora or Multi-Distro Installer Btrfs pool without wiping partitions",
+    )
+    parser.add_argument(
+        "--mok-import-dir",
+        type=Path,
+        help="Import a validated MOK.key/MOK.crt/MOK.der key set from this directory",
+    )
+    parser.add_argument(
+        "--mok-backup-dir",
+        type=Path,
+        help="Save the selected MOK key set in this existing directory without overwriting prior backups",
     )
     return parser.parse_args(argv)
 
@@ -4551,6 +4818,8 @@ def main(argv: list[str] | None = None):
         sys.exit("Run this installer as root.")
     args = parse_args(argv)
     if args.gui:
+        if args.mok_import_dir is not None or args.mok_backup_dir is not None:
+            sys.exit("Select MOK import and backup folders in the GUI instead of passing CLI path options.")
         print("[STEP 1/3] Preparing installer prerequisites")
         prepare_installer_cache()
         preflight_check()
@@ -4572,6 +4841,10 @@ def main(argv: list[str] | None = None):
             config = load_install_config(config_path)
             if args.add_to_existing:
                 config["install_mode"] = "add"
+            if args.mok_import_dir is not None:
+                config["mok_import_dir"] = str(args.mok_import_dir)
+            if args.mok_backup_dir is not None:
+                config["mok_backup_dir"] = str(args.mok_backup_dir)
             disk, selected_distros, user_cfg, font_policy, install_rocm, install_rocm_dev = validate_install_config(
                 config
             )
@@ -4618,20 +4891,37 @@ def main(argv: list[str] | None = None):
         if android_request is None:
             sys.exit("Android preflight failed. The target disk has not been modified.")
 
+    mok_import_dir = Path(user_cfg["mok_import_dir"]).expanduser() if user_cfg.get("mok_import_dir") else None
+    mok_backup_dir = Path(user_cfg["mok_backup_dir"]).expanduser() if user_cfg.get("mok_backup_dir") else None
+    if config is None:
+        mok_import_dir = args.mok_import_dir
+        mok_backup_dir = args.mok_backup_dir
+        if mok_import_dir is None or mok_backup_dir is None:
+            mok_import_dir, mok_backup_dir = prompt_mok_key_paths(mok_import_dir, mok_backup_dir)
+    mok = generate_local_mok(mok_import_dir, mok_backup_dir)
+    needs_mok_password = not mok_certificate_is_enrolled(mok["der"])
+
     if linux_distros:
         if config is None:
             font_policy = select_font_policy()
             install_rocm, install_rocm_dev = select_rocm_options()
-            user_cfg = prompt_user_config(include_mok_note=mok_enrollment_password_required())
+            user_cfg = prompt_user_config(include_mok_note=needs_mok_password)
+            user_cfg["mok_password"] = (
+                prompt_mok_enrollment_password() if needs_mok_password else ""
+            )
+        elif needs_mok_password and not user_cfg.get("mok_password"):
+            raise ValueError("A MOK enrollment password is required for an unenrolled certificate")
     else:
         if config is None:
             font_policy = FONT_POLICY_ALTERNATIVES
             install_rocm, install_rocm_dev = False, False
-            if mok_enrollment_password_required():
+            if needs_mok_password:
                 user_cfg = {"password": prompt_mok_enrollment_password()}
             else:
                 print("[INFO] Selected MOK is already enrolled; no enrollment password is needed.")
                 user_cfg = {"password": ""}
+        elif needs_mok_password and not user_cfg.get("mok_password"):
+            raise ValueError("A MOK enrollment password is required for an unenrolled certificate")
 
     if install_mode == "add":
         print("[STEP 2/5] Inspecting existing Btrfs pool partitions")
@@ -4645,7 +4935,6 @@ def main(argv: list[str] | None = None):
         print("[STEP 3/5] Creating GPT partitions and Btrfs pool")
         p_efi, p_boot, p_btrfs = create_partitions(disk)
 
-    mok = generate_local_mok()
     create_btrfs_subvolumes(
         p_btrfs,
         selected_distros,

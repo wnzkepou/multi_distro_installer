@@ -127,7 +127,7 @@ sudo ./multi_distro_installer.py
 2. Target Block Device: Enter your drive (e.g., `/dev/nvme0n1`). Stale mounts under `/mnt/multiboot_target` are unmounted first; partitions mounted elsewhere or in active swap cause the installer to stop safely.
 3. Target OS Selection: Enter comma-separated numbers of the systems to deploy. When Android is selected, provide its local image directory or archive and userdata size before confirming the disk wipe.
 4. Downloads: Linux distro downloads reuse cached files and fetch missing files automatically.
-5. Initial User: For Linux installations, enforces `UID 1000` / `GID 1000` and sets initial user, root, and MOK enrollment passwords. Android-only installs prompt for the MOK enrollment password; Android's first-run wizard handles its user setup.
+5. Initial User: For Linux installations, enforces `UID 1000` / `GID 1000` and sets initial user, root, and (when needed) MOK enrollment passwords. The GUI also offers an MOK import directory and an optional backup directory. The CLI prompts for these paths unless supplied with `--mok-import-dir` and `--mok-backup-dir`. Android-only installs prompt for the MOK enrollment password; Android's first-run wizard handles its user setup.
 
 ### Add Systems to an Existing Fedora or Multi-Distro Btrfs Pool
 
@@ -137,13 +137,23 @@ Select **Add systems to existing Btrfs pool** in the GUI, or run the CLI with:
 sudo ./multi_distro_installer.py --add-to-existing
 ```
 
-This mode supports adding Fedora, Debian, and Alpine to a supported existing Fedora or Multi-Distro Installer Btrfs pool. It detects the EFI, `/boot`, and Btrfs partitions and adds new Btrfs subvolumes without formatting or moving existing partitions. The pool can contain a Fedora installation or an installer-managed distro root such as `debian_gnome/@` or `alpine_xfce/@`. When one existing pool is detected, the console prompts with its disk as the default and defaults the installation mode to Add; the GUI selects the same disk and mode. Multiple detected pools require an explicit disk choice. The Btrfs partition is extended only when it is unmounted and directly adjacent unallocated space follows it; otherwise the existing filesystem is used as-is. Existing data and subvolumes are preserved. Fedora targets may add or update kernel files on the shared `/boot` partition. The installer adds a rEFInd menu entry while retaining installer-managed entries. Existing installed system IDs are not overwritten; recognizable incomplete installer subvolume trees can be resumed after a failed bootstrap. Android is not available in this mode because it requires new GPT partitions.
+This mode supports adding Fedora, Debian, and Alpine to a supported existing Fedora or Multi-Distro Installer Btrfs pool. It detects the EFI, `/boot`, and Btrfs partitions and adds new Btrfs subvolumes without formatting or moving existing partitions. The pool can contain a Fedora installation or an installer-managed distro root such as `debian_gnome/@` or `alpine_xfce/@`. When one existing pool is detected, the console prompts with its disk as the default and defaults the installation mode to Add; the GUI selects the same disk and mode. Multiple detected pools require an explicit disk choice. The Btrfs partition is extended only when it is unmounted and directly adjacent unallocated space follows it; otherwise the existing filesystem is used as-is. Existing data and subvolumes are preserved. Fedora targets may add or update kernel files on the shared `/boot` partition. The installer adds a rEFInd menu entry while retaining installer-managed entries. Existing installed system IDs are not overwritten; the GUI inspects the selected pool read-only and disables already-installed targets. If that inspection fails, target choices stay disabled. Recognizable incomplete installer subvolume trees can still be resumed after a failed bootstrap. Android is not available in this mode because it requires new GPT partitions.
 
 #### MOK keys in additive installs
 
-The installer uses one local MOK for the shared Secure Boot components and the Linux systems it configures; it does not create a separate key for every added distro. It prefers a complete key/certificate set in `/tmp/multiboot_installer_cache/mok`; otherwise, it can reuse a complete set from the currently running OS at `/etc/secureboot-mok`. If neither source is available, it generates a new key. **It does not search the existing Btrfs pool for MOK files**, so when starting from a live environment, an existing key stored only inside an installed distro may not be selected.
+The installer can import a directory containing the key set `MOK.key`, `MOK.crt`, and `MOK.der`. It validates the certificate encoding and confirms the private key matches the certificate before making disk changes. The import source is left unchanged. Without an import, it prefers a complete key set in `/tmp/multiboot_installer_cache/mok`, then reuses `/etc/secureboot-mok` from the currently running OS, and generates a key only if neither source exists. It does not search existing Btrfs roots automatically.
 
-The selected key signs the shared rEFInd binary and Btrfs EFI driver, and is copied into each new Linux root; its certificate is stored under `EFI/refind` on the shared EFI partition. The existing rEFInd menu entries are retained. If a different key is selected or generated, the updated shared EFI components will require that certificate to be enrolled as well; existing systems' kernel signatures still require their own enrolled certificates.
+The GUI provides Import MOK and Backup Selected MOK folder pickers. For CLI or config-driven installs, use:
+
+```bash
+sudo ./multi_distro_installer.py --add-to-existing \
+  --mok-import-dir /path/to/mok-key-set \
+  --mok-backup-dir /path/to/backups
+```
+
+The backup directory must already exist. A backup is saved in a new `MOK-<certificate-sha256>` subdirectory with directory mode `0700` and private-key mode `0600`; an existing backup is never overwritten. The selected key set is copied into each new Linux root with its private key restricted to `0600`.
+
+During Add, the installer compares the selected certificate with the installed distro MOK certificates and the shared rEFInd MOK marker. If an installed distro uses a different key, it leaves installed roots and existing MOK-signed shared EFI files unchanged, and skips the automatic maintenance sync that could otherwise rewrite files or sign an existing Alpine kernel. The new distro uses the selected key. Fedora kernel/initrd copies use per-distro EFI subdirectories in Add mode to avoid replacing another install's boot files. The selected certificate is still queued for enrollment when needed, and an existing rEFInd menu is retained and extended.
 
 Before requesting enrollment, the installer checks whether the selected certificate is already enrolled. If it is, it skips the enrollment request and the GUI disables the MOK enrollment-password field. Otherwise, enter a temporary password: MokManager asks for it on reboot to confirm enrollment. If the enrollment check cannot be completed, the GUI leaves the field enabled.
 
@@ -262,11 +272,20 @@ sudo ./multiboot_maint.py
 
 Resize swapfiles for every installed Linux distro to the same size in GiB with `sudo ./multiboot_maint.py --action 21 --swap-size-gib 16`. Use `0` to remove swapfiles; zram settings are left unchanged. Active swap is temporarily disabled and re-enabled during replacement.
 
+Maintenance actions that sign boot files can import the same validated key set. Action 4 uses it for Alpine kernel signing and updates the Alpine roots being signed; actions 5 and 15 use it for the selected reinstall. When paths are omitted in the interactive menu, actions 5 and 15 offer optional import/backup prompts.
+
+```bash
+sudo ./multiboot_maint.py --action 4 --mok-import-dir /path/to/mok-key-set
+sudo ./multiboot_maint.py --action 4 --mok-import-dir /path/to/mok-key-set --mok-backup-dir /path/to/backups
+sudo ./multiboot_maint.py --action 5 --mok-import-dir /path/to/mok-key-set --mok-backup-dir /path/to/backups
+sudo ./multiboot_maint.py --action 15 --mok-import-dir /path/to/mok-key-set
+```
+
 1. Inspect Pool & Snapshots: Lists `shared/` and `<os_id>/` subvolumes, marks the currently booted OS, and shows Snapper snapshot IDs when available (Fedora and Debian).
 2. Atomic Snapper Rollback: Moves `<os_id>/@` aside to `@_pre_rollback_<timestamp>` and snapshots your chosen Fedora or Debian Snapper ID into `<os_id>/@`.
 3. Wipe Single OS: Deletes all snapshots, subvolumes, swapfile, and rEFInd stanza for one Linux OS, or removes Android GPT partitions and reclaims their space; shared data remains untouched.
 4. Detect Existing Systems & Sync rEFInd: Discovers Linux systems in the pool, Android partitions, portable Windows 10/11 guests, and UEFI boot loaders on all GPT block devices, including the installer target disk. Prominent EFI vendors such as Ubuntu, Debian, Fedora, openSUSE, Arch, Manjaro, Linux Mint, Pop!_OS, Rocky, AlmaLinux, and NixOS receive specific menu labels. It adds Linux/Android/Windows/other-OS entries to `refind.conf`, and imports every detected Windows disk as a raw whole-disk KVM guest. Unknown Windows releases use the Windows 11 KVM profile. NVMe devices retain native-I/O optimizations; mounted disks are refused.
-5. Add / Reinstall Single OS: Deploys a new Linux distro folder, or installs/reinstalls Android using the selected image source. Linux installs use your existing enrolled MOK keys.
+5. Add / Reinstall Single OS: Deploys a new Linux distro folder, or installs/reinstalls Android using the selected image source. The console prompts for optional MOK import and backup directories before replacing a Linux root. `--mok-import-dir` and `--mok-backup-dir` can provide these paths non-interactively.
 6. Enable Alpine Community Repositories: Updates the repository configuration and package indexes for every installed Alpine system.
 7. Install / Enable Snap: Installs `snapd` and enables `snapd.socket` for all installed Fedora and Debian systems.
 8. Install Desktop Store Integrations: Installs the selected GNOME Software or Plasma Discover package and available Snap/Flatpak backends; for Fedora, also installs RPM Fusion AppStream metadata.
@@ -276,7 +295,7 @@ Resize swapfiles for every installed Linux distro to the same size in GiB with `
 12. Verify Box64 binfmt support on this system: Executes minimal x86_64 and 32-bit x86 ELF smoke tests through the active kernel handlers; run after rebooting into a configured arm64 system.
 13. Enable Firefox H.264 playback: Installs Fedora's RPM Fusion `ffmpeg` or Debian's `ffmpeg` package on existing installations. Fedora reports a warning and continues if the repositories are unreachable.
 14. Set up Distrobox: Installs Podman and Distrobox and configures the cross-OS launcher for each installed Fedora, Debian, and Alpine system.
-15. Install / Reinstall Android: Select a directory containing `boot.img` and `super.img` (optionally under `IMAGES/`), a fastboot ZIP, OTA ZIP, or tar archive; choose userdata size and confirm replacement if Android partitions already exist. Android provisioning requires `mkfs.f2fs`, `mkfs.ext4`, `sgdisk`, `btrfs`, `partprobe`, `udevadm`, `lsblk`, `blockdev`, `dd`, `sbsign`, `sbverify`, `mokutil`, `openssl`, `mount`, and `umount`; sources containing `payload.bin` also require `lpmake`, while sparse `super.img` files require `simg2img`.
+15. Install / Reinstall Android: Select a directory containing `boot.img` and `super.img` (optionally under `IMAGES/`), a fastboot ZIP, OTA ZIP, or tar archive; choose userdata size and confirm replacement if Android partitions already exist. Supply `--mok-import-dir` and optionally `--mok-backup-dir` to select/backup the key used to sign Android boot images. Android provisioning requires `mkfs.f2fs`, `mkfs.ext4`, `sgdisk`, `btrfs`, `partprobe`, `udevadm`, `lsblk`, `blockdev`, `dd`, `sbsign`, `sbverify`, `mokutil`, `openssl`, `mount`, and `umount`; sources containing `payload.bin` also require `lpmake`, while sparse `super.img` files require `simg2img`.
 16. Wipe Android: Removes Android GPT partitions and expands `MULTIBOOT_POOL` to reclaim the space.
 17. Install / Repair Nouveau Display Support: Installs or repairs Nouveau support on all compatible installed Linux systems.
 18. Install / Repair AMDGPU Display Support: Installs or repairs AMDGPU firmware and Mesa support on all compatible installed Linux systems.

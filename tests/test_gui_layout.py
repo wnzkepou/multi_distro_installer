@@ -52,6 +52,28 @@ class GuiLayoutTests(unittest.TestCase):
         )
         view.close()
 
+    def test_maintenance_sync_passes_imported_mok_and_backup_paths(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+
+        from gui.views.maint_view import MaintenanceView
+
+        app = QApplication.instance() or QApplication([])
+        runner = Mock()
+        view = MaintenanceView(runner, "/tmp/multiboot_maint.py")
+        self.assertFalse(view.mok_backup_dir.isEnabled())
+        view.mok_import_dir.setText("/keys")
+        self.assertTrue(view.mok_backup_dir.isEnabled())
+        view.mok_backup_dir.setText("/backups")
+        view._run(["--action", "4"])
+
+        runner.run_script.assert_called_once_with(
+            "/tmp/multiboot_maint.py",
+            ["--action", "4", "--mok-import-dir", "/keys", "--mok-backup-dir", "/backups"],
+            elevate=True,
+        )
+        view.close()
+
     def test_existing_pool_preselects_disk_and_additive_mode(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
@@ -124,6 +146,72 @@ class GuiLayoutTests(unittest.TestCase):
         finally:
             view.close()
 
+    def test_add_mode_disables_installed_distro_targets(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+
+        from gui.views.installer_view import FreshInstallerView
+
+        app = QApplication.instance() or QApplication([])
+        runner = Mock()
+        lsblk = {
+            "blockdevices": [
+                {
+                    "name": "nvme0n1",
+                    "type": "disk",
+                    "ro": False,
+                    "size": "1T",
+                    "model": "Test disk",
+                    "mountpoints": [],
+                }
+            ]
+        }
+        with (
+            patch("gui.views.installer_view.discover_existing_installation_disks", return_value=["/dev/nvme0n1"]),
+            patch("gui.views.installer_view.discover_installed_distro_ids", return_value={"fedora_kde"}),
+            patch("multiboot_maint.discover_windows_installations", return_value=[]),
+            patch("gui.views.installer_view.subprocess.check_output", return_value=json.dumps(lsblk)),
+        ):
+            view = FreshInstallerView(runner, "/tmp/multi_distro_installer.py")
+
+        try:
+            self.assertFalse(view.os_checks["fedora_kde"].isEnabled())
+            self.assertTrue(view.os_checks["debian_gnome"].isEnabled())
+            self.assertIn("already installed", view.os_checks["fedora_kde"].toolTip())
+        finally:
+            view.close()
+
+    def test_add_mode_disables_target_selection_when_pool_inspection_fails(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+
+        from gui.views.installer_view import FreshInstallerView
+
+        app = QApplication.instance() or QApplication([])
+        runner = Mock()
+        lsblk = {
+            "blockdevices": [
+                {"name": "nvme0n1", "type": "disk", "ro": False, "size": "1T", "model": "Test disk"}
+            ]
+        }
+        with (
+            patch("gui.views.installer_view.discover_existing_installation_disks", return_value=["/dev/nvme0n1"]),
+            patch(
+                "gui.views.installer_view.discover_installed_distro_ids",
+                side_effect=RuntimeError("pool probe failed"),
+            ),
+            patch("multiboot_maint.discover_windows_installations", return_value=[]),
+            patch("gui.views.installer_view.subprocess.check_output", return_value=json.dumps(lsblk)),
+        ):
+            view = FreshInstallerView(runner, "/tmp/multi_distro_installer.py")
+
+        try:
+            self.assertTrue(all(not checkbox.isEnabled() for checkbox in view.os_checks.values()))
+            self.assertFalse(view.install_button.isEnabled())
+            self.assertIn("Could not safely inspect", view.additive_target_status.text())
+        finally:
+            view.close()
+
     def test_mok_password_stays_enabled_when_enrollment_is_required(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
@@ -150,6 +238,7 @@ class GuiLayoutTests(unittest.TestCase):
                 "gui.views.installer_view.discover_existing_installation_disks",
                 return_value=["/dev/nvme0n1"],
             ),
+            patch("gui.views.installer_view.discover_installed_distro_ids", return_value=set()),
             patch("multiboot_maint.discover_windows_installations", return_value=[]),
             patch(
                 "gui.views.installer_view.subprocess.check_output",
@@ -160,8 +249,43 @@ class GuiLayoutTests(unittest.TestCase):
 
         try:
             self.assertEqual(view.install_mode.currentData(), "add")
+            view.os_checks["debian_gnome"].setChecked(True)
             self.assertTrue(view.mok_password.isEnabled())
             self.assertTrue(view.mok_password_label.isEnabled())
+        finally:
+            view.close()
+
+    def test_mok_inputs_are_disabled_until_a_system_is_selected(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+
+        from gui.views.installer_view import FreshInstallerView
+
+        app = QApplication.instance() or QApplication([])
+        runner = Mock()
+        lsblk = {
+            "blockdevices": [
+                {"name": "sda", "type": "disk", "ro": False, "size": "1T", "model": "Test disk"}
+            ]
+        }
+        with (
+            patch("gui.views.installer_view.mok_enrollment_password_required", return_value=True),
+            patch("gui.views.installer_view.discover_existing_installation_disks", return_value=[]),
+            patch("multiboot_maint.discover_windows_installations", return_value=[]),
+            patch("gui.views.installer_view.subprocess.check_output", return_value=json.dumps(lsblk)),
+        ):
+            view = FreshInstallerView(runner, "/tmp/multi_distro_installer.py")
+
+        try:
+            self.assertFalse(view.mok_import_dir.isEnabled())
+            self.assertFalse(view.mok_backup_dir.isEnabled())
+            self.assertFalse(view.mok_password.isEnabled())
+
+            view.os_checks["debian_gnome"].setChecked(True)
+
+            self.assertTrue(view.mok_import_dir.isEnabled())
+            self.assertTrue(view.mok_backup_dir.isEnabled())
+            self.assertTrue(view.mok_password.isEnabled())
         finally:
             view.close()
 

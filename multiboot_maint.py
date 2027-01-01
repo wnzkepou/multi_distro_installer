@@ -491,13 +491,27 @@ def build_windows_refind_stanzas(
     return stanzas
 
 
-def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str) -> None:
+def discover_and_register_existing_systems(
+    p_efi: str,
+    p_boot: str,
+    p_btrfs: str,
+    mok_import_dir: Path | None = None,
+    mok_backup_dir: Path | None = None,
+) -> None:
+    if mok_backup_dir is not None and mok_import_dir is None:
+        raise ValueError("A MOK import directory is required when backing up a key during action 4.")
     systems = discover_existing_systems(p_btrfs)
     linux_count = len(systems["linux"])
     android_count = len(systems["android"])
     windows_guests = systems["windows"]
     windows_devices = systems["windows_devices"]
     external_refind = systems["external_refind"]
+    mok = None
+    if mok_import_dir is not None:
+        mok = installer.generate_local_mok(mok_import_dir, mok_backup_dir)
+        if not installer.mok_certificate_is_enrolled(mok["der"]):
+            password = installer.prompt_mok_enrollment_password()
+            installer.queue_mok_enrollment_if_needed(mok, password)
 
     print(
         "Detected existing systems: "
@@ -514,7 +528,7 @@ def discover_and_register_existing_systems(p_efi: str, p_boot: str, p_btrfs: str
     if devices_registered:
         print(f"Imported {devices_registered} Windows block-device installation(s) as KVM guests.")
 
-    sync_refind_kernels(p_efi, p_boot, p_btrfs, windows_devices, external_refind)
+    sync_refind_kernels(p_efi, p_boot, p_btrfs, windows_devices, external_refind, mok=mok)
 
 
 def sync_existing_systems_for_installer(p_efi: str, p_boot: str, p_btrfs: str) -> None:
@@ -684,7 +698,13 @@ def wipe_single_os(p_efi: str, p_btrfs: str):
     print(f"\n'{os_id}' has been completely removed.")
 
 
-def add_or_reinstall_single_os(p_efi: str, p_boot: str, p_btrfs: str):
+def add_or_reinstall_single_os(
+    p_efi: str,
+    p_boot: str,
+    p_btrfs: str,
+    mok_import_dir: Path | None = None,
+    mok_backup_dir: Path | None = None,
+):
     if not (p_efi and p_boot and p_btrfs):
         print("Error: Missing EFI, FEDORA_BOOT, or MULTIBOOT_POOL partition.")
         return
@@ -692,7 +712,15 @@ def add_or_reinstall_single_os(p_efi: str, p_boot: str, p_btrfs: str):
     installer.prepare_installer_cache()
     distro = installer.select_distros(single_mode=True)[0]
     if distro["type"] == "android":
-        install_or_reinstall_android(p_efi, p_btrfs)
+        if mok_import_dir is None and mok_backup_dir is None:
+            install_or_reinstall_android(p_efi, p_btrfs)
+        else:
+            install_or_reinstall_android(
+                p_efi,
+                p_btrfs,
+                mok_import_dir=mok_import_dir,
+                mok_backup_dir=mok_backup_dir,
+            )
         return
     os_id = distro["id"]
 
@@ -700,18 +728,26 @@ def add_or_reinstall_single_os(p_efi: str, p_boot: str, p_btrfs: str):
         print(f"Error: '{os_id}' is currently booted! Boot into another OS or Live USB to reinstall it.")
         return
 
-    if (POOL_MNT / os_id).exists():
+    reinstall = (POOL_MNT / os_id).exists()
+    if reinstall:
         ans = input(f"\n'{os_id}/' already exists. Type 'REINSTALL {os_id}' to wipe & replace it: ").strip()
         if ans != f"REINSTALL {os_id}":
             print("Reinstall cancelled.")
             return
-        installer.wipe_os_folder_subvolumes(POOL_MNT, os_id)
 
-    user_cfg = installer.prompt_user_config(include_mok_note=False)
-    mok = installer.generate_local_mok()
+    if mok_import_dir is None and mok_backup_dir is None:
+        mok_import_dir, mok_backup_dir = installer.prompt_mok_key_paths()
+    mok = installer.generate_local_mok(mok_import_dir, mok_backup_dir)
+    needs_mok_password = not installer.mok_certificate_is_enrolled(mok["der"])
+    user_cfg = installer.prompt_user_config(include_mok_note=needs_mok_password)
+    mok_password = installer.prompt_mok_enrollment_password() if needs_mok_password else ""
+    user_cfg["mok_password"] = mok_password
+    installer.queue_mok_enrollment_if_needed(mok, mok_password)
     font_policy = installer.select_font_policy()
     install_rocm, install_rocm_dev = installer.select_rocm_options()
 
+    if reinstall:
+        installer.wipe_os_folder_subvolumes(POOL_MNT, os_id)
     installer.ensure_shared_subvolumes(POOL_MNT)
     installer.create_single_os_subvolumes(POOL_MNT, distro)
 
@@ -873,6 +909,8 @@ def install_or_reinstall_android(
     request: AndroidInstallRequest | None = None,
     mok: dict[str, Path] | None = None,
     mok_import_queued: bool | None = None,
+    mok_import_dir: Path | None = None,
+    mok_backup_dir: Path | None = None,
 ) -> None:
     if not p_efi or not p_btrfs:
         print("Error: Missing EFI or MULTIBOOT_POOL partition.")
@@ -898,7 +936,9 @@ def install_or_reinstall_android(
             return
 
     if mok is None:
-        mok = installer.generate_local_mok()
+        if mok_import_dir is None and mok_backup_dir is None:
+            mok_import_dir, mok_backup_dir = installer.prompt_mok_key_paths()
+        mok = installer.generate_local_mok(mok_import_dir, mok_backup_dir)
     if mok_import_queued is None:
         mok_import_queued = _ensure_android_mok_enrollment(mok)
     mounted_here = _mount_android_efi(p_efi)
@@ -982,6 +1022,8 @@ def sync_refind_kernels(
     p_btrfs: str,
     windows_devices: list[dict[str, str]] | None = None,
     external_refind: list[dict[str, str]] | None = None,
+    *,
+    mok: dict[str, Path] | None = None,
 ):
     if not p_efi:
         print("EFI partition not found.")
@@ -1093,7 +1135,7 @@ def sync_refind_kernels(
             if kernels and initrds:
                 with installer.chroot_env(root_dir):
                     installer.configure_alpine_xfce_boot(root_dir) if os_id == "alpine_xfce" else None
-                if not ensure_alpine_kernel_signed(root_dir, kernels[-1]):
+                if not ensure_alpine_kernel_signed(root_dir, kernels[-1], mok):
                     continue
                 ensure_alpine_kernel_update_hook(root_dir)
                 linux_options = (
@@ -1192,17 +1234,26 @@ def _recover_alpine_mok(root_dir: Path, kernel: Path, mok_dir: Path) -> bool:
     return False
 
 
-def ensure_alpine_kernel_signed(root_dir: Path, kernel: Path) -> bool:
+def ensure_alpine_kernel_signed(root_dir: Path, kernel: Path, mok: dict[str, Path] | None = None) -> bool:
     mok_dir = root_dir / "etc" / "secureboot-mok"
     key = mok_dir / "MOK.key"
     cert = mok_dir / "MOK.crt"
-    if not key.is_file() or not cert.is_file():
+    if mok is None and (not key.is_file() or not cert.is_file()):
         if not _recover_alpine_mok(root_dir, kernel, mok_dir):
             print(f"[WARN] Cannot verify Alpine's MOK; skipping its Secure Boot entry: {mok_dir}")
             return False
     if shutil.which("sbverify") is None:
         raise FileNotFoundError("sbverify is required; install the sbsigntools package on this system")
-
+    if mok is not None:
+        if mok_dir.is_symlink():
+            raise RuntimeError(f"Refusing to replace an unsafe Alpine MOK directory: {mok_dir}")
+        mok_dir.mkdir(parents=True, exist_ok=True)
+        for name, source in (("MOK.key", mok["key"]), ("MOK.crt", mok["crt"]), ("MOK.der", mok["der"])):
+            destination = mok_dir / name
+            if destination.is_symlink():
+                raise RuntimeError(f"Refusing to replace an unsafe Alpine MOK file: {destination}")
+            shutil.copy2(source, destination)
+        key.chmod(0o600)
     verification = subprocess.run(
         ["sbverify", "--cert", str(cert), str(kernel)],
         capture_output=True,
@@ -1867,7 +1918,15 @@ def main():
         args = parse_args()
         mount_pool(p_btrfs)
         if args.action:
-            run_maintenance_action(args.action, p_efi, p_boot, p_btrfs, args.swap_size_gib)
+            run_maintenance_action(
+                args.action,
+                p_efi,
+                p_boot,
+                p_btrfs,
+                args.swap_size_gib,
+                args.mok_import_dir,
+                args.mok_backup_dir,
+            )
             return
         while True:
             print("\n=== Multi-Distro Btrfs Rollback & Maintenance Helper ===")
@@ -1903,13 +1962,27 @@ def main():
         unmount_all()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Manage an existing multi-distro installation")
     parser.add_argument("--action", choices=[str(number) for number in range(1, 22)])
     parser.add_argument("--swap-size-gib", type=non_negative_int, help="Size for action 21; use 0 to disable swapfiles")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--mok-import-dir",
+        type=Path,
+        help="Import MOK.key/MOK.crt/MOK.der for maintenance actions 4, 5, or 15",
+    )
+    parser.add_argument(
+        "--mok-backup-dir",
+        type=Path,
+        help="Back up the selected MOK key set for actions 4 (with import), 5, or 15",
+    )
+    args = parser.parse_args(argv)
     if args.swap_size_gib is not None and args.action != "21":
         parser.error("--swap-size-gib can only be used with --action 21")
+    if (args.mok_import_dir is not None or args.mok_backup_dir is not None) and args.action not in ("4", "5", "15"):
+        parser.error("MOK options can only be used with maintenance actions 4, 5, or 15")
+    if args.mok_backup_dir is not None and args.action == "4" and args.mok_import_dir is None:
+        parser.error("--mok-backup-dir with action 4 requires --mok-import-dir")
     return args
 
 
@@ -1929,13 +2002,25 @@ def run_maintenance_action(
     p_boot: str,
     p_btrfs: str,
     swap_size_gib: int | None = None,
+    mok_import_dir: Path | None = None,
+    mok_backup_dir: Path | None = None,
 ) -> bool:
+    if (mok_import_dir is not None or mok_backup_dir is not None) and choice not in ("4", "5", "15"):
+        raise ValueError("MOK options can only be used with maintenance actions 4, 5, or 15.")
+    if choice == "4" and mok_backup_dir is not None and mok_import_dir is None:
+        raise ValueError("A MOK import directory is required when backing up a key during action 4.")
     actions = {
         "1": inspect_layout,
         "2": rollback_os,
         "3": lambda: wipe_single_os(p_efi, p_btrfs),
-        "4": lambda: discover_and_register_existing_systems(p_efi, p_boot, p_btrfs),
-        "5": lambda: add_or_reinstall_single_os(p_efi, p_boot, p_btrfs),
+        "4": lambda: discover_and_register_existing_systems(
+            p_efi,
+            p_boot,
+            p_btrfs,
+            mok_import_dir,
+            mok_backup_dir,
+        ),
+        "5": lambda: add_or_reinstall_single_os(p_efi, p_boot, p_btrfs, mok_import_dir, mok_backup_dir),
         "6": enable_alpine_community_repositories,
         "7": install_snapd_for_fedora_debian,
         "8": install_desktop_store_integrations,
@@ -1945,7 +2030,12 @@ def run_maintenance_action(
         "12": verify_box64_binfmt,
         "13": enable_firefox_h264,
         "14": lambda: setup_distrobox_for_installed_os(p_btrfs),
-        "15": lambda: install_or_reinstall_android(p_efi, p_btrfs),
+        "15": lambda: install_or_reinstall_android(
+            p_efi,
+            p_btrfs,
+            mok_import_dir=mok_import_dir,
+            mok_backup_dir=mok_backup_dir,
+        ),
         "16": lambda: wipe_android(p_efi, p_btrfs),
         "17": install_nouveau_support,
         "18": install_amdgpu_support,

@@ -31,6 +31,7 @@ from gui.worker import CommandRunner
 from multiboot_common import DISTROS
 from multi_distro_installer import (
     discover_existing_installation_disks,
+    discover_installed_distro_ids,
     mok_enrollment_password_required,
 )
 
@@ -41,9 +42,13 @@ class FreshInstallerView(QWidget):
         self.runner = runner
         self.script_path = script_path
         self.os_checks: dict[str, QCheckBox] = {}
+        self.installed_distro_ids: set[str] | None = set()
+        self.additive_target_error = ""
         self.mok_enrollment_required = self._mok_enrollment_password_required()
         self._build_ui()
         self.refresh_drives()
+        self.drive_combo.currentIndexChanged.connect(self._on_target_drive_changed)
+        self.mok_import_dir.textChanged.connect(self._refresh_mok_state)
         self._update_dynamic_sections()
 
     @staticmethod
@@ -66,7 +71,7 @@ class FreshInstallerView(QWidget):
         self.install_mode = QComboBox()
         self.install_mode.addItem("Fresh install (erase target drive)", "wipe")
         self.install_mode.addItem("Add systems to existing Btrfs pool", "add")
-        self.install_mode.currentIndexChanged.connect(self._update_dynamic_sections)
+        self.install_mode.currentIndexChanged.connect(self._on_install_mode_changed)
         mode_layout.addWidget(self.install_mode)
         layout.addWidget(mode_group)
 
@@ -86,6 +91,9 @@ class FreshInstallerView(QWidget):
             checkbox.toggled.connect(self._update_dynamic_sections)
             self.os_checks[distro["id"]] = checkbox
             os_grid.addWidget(checkbox, index // 2, index % 2)
+        self.additive_target_status = QLabel()
+        self.additive_target_status.setWordWrap(True)
+        os_grid.addWidget(self.additive_target_status, (len(DISTROS) + 1) // 2, 0, 1, 2)
         layout.addWidget(os_group)
 
         self.android_group = QGroupBox("4. Android Image & Userdata")
@@ -131,9 +139,25 @@ class FreshInstallerView(QWidget):
         self.mok_password = QLineEdit()
         self.mok_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.mok_password_label = QLabel("MOK enrollment password:")
+        self.mok_import_dir = QLineEdit()
+        self.mok_import_dir.setPlaceholderText("Directory containing MOK.key, MOK.crt, and MOK.der")
+        import_row = QHBoxLayout()
+        import_row.addWidget(self.mok_import_dir)
+        self.mok_import_button = QPushButton("Import folder...")
+        self.mok_import_button.clicked.connect(self._pick_mok_import_directory)
+        import_row.addWidget(self.mok_import_button)
+        self.mok_backup_dir = QLineEdit()
+        self.mok_backup_dir.setPlaceholderText("Existing folder; backups are never overwritten")
+        backup_row = QHBoxLayout()
+        backup_row.addWidget(self.mok_backup_dir)
+        self.mok_backup_button = QPushButton("Backup folder...")
+        self.mok_backup_button.clicked.connect(self._pick_mok_backup_directory)
+        backup_row.addWidget(self.mok_backup_button)
         credentials.addRow("Linux username:", self.username)
         credentials.addRow("User password:", self.user_password)
         credentials.addRow("Root password:", self.root_password)
+        credentials.addRow("Import MOK key set:", import_row)
+        credentials.addRow("Backup selected MOK:", backup_row)
         credentials.addRow(self.mok_password_label, self.mok_password)
         layout.addWidget(self.credentials_group)
 
@@ -147,6 +171,8 @@ class FreshInstallerView(QWidget):
         outer.addWidget(scroll)
 
     def refresh_drives(self) -> None:
+        drive_signals = self.drive_combo.blockSignals(True)
+        mode_signals = self.install_mode.blockSignals(True)
         self.drive_combo.clear()
         self.install_mode.setCurrentIndex(self.install_mode.findData("wipe"))
         windows_disks: dict[str, str] = {}
@@ -207,6 +233,20 @@ class FreshInstallerView(QWidget):
                 self.install_mode.setCurrentIndex(self.install_mode.findData("add"))
         except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
             self.drive_combo.addItem(f"Drive scan failed: {exc}", "")
+        self.drive_combo.blockSignals(drive_signals)
+        self.install_mode.blockSignals(mode_signals)
+        self._refresh_additive_targets()
+        self._update_dynamic_sections()
+
+    def _pick_mok_import_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select MOK key directory")
+        if directory:
+            self.mok_import_dir.setText(directory)
+
+    def _pick_mok_backup_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select MOK backup directory")
+        if directory:
+            self.mok_backup_dir.setText(directory)
 
     def _pick_android_directory(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "Select Android image directory")
@@ -223,21 +263,81 @@ class FreshInstallerView(QWidget):
         if path:
             self.android_source.setText(path)
 
+    def _refresh_mok_state(self) -> None:
+        value = self.mok_import_dir.text().strip()
+        try:
+            import_dir = Path(value).expanduser() if value else None
+            self.mok_enrollment_required = mok_enrollment_password_required(import_dir)
+            self.mok_import_dir.setToolTip("")
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.mok_enrollment_required = True
+            self.mok_import_dir.setToolTip(f"The selected MOK could not be validated: {exc}")
+        self._update_dynamic_sections()
+
+    def _on_install_mode_changed(self) -> None:
+        self._refresh_additive_targets()
+        self._update_dynamic_sections()
+
+    def _on_target_drive_changed(self) -> None:
+        self._refresh_additive_targets()
+        self._update_dynamic_sections()
+
+    def _refresh_additive_targets(self) -> None:
+        if self.install_mode.currentData() != "add":
+            self.installed_distro_ids = set()
+            self.additive_target_error = ""
+            return
+        device = self.drive_combo.currentData()
+        if not device:
+            self.installed_distro_ids = None
+            self.additive_target_error = "Select a disk and verify its existing Btrfs pool before choosing systems."
+            return
+        try:
+            self.installed_distro_ids = discover_installed_distro_ids(str(device))
+            self.additive_target_error = ""
+        except (OSError, RuntimeError, subprocess.SubprocessError, SystemExit, ValueError, json.JSONDecodeError) as exc:
+            self.installed_distro_ids = None
+            self.additive_target_error = f"Could not safely inspect installed systems: {exc}"
+            print(f"Warning: {self.additive_target_error}")
+
     def _update_dynamic_sections(self) -> None:
         adding = self.install_mode.currentData() == "add"
         for distro in DISTROS.values():
             checkbox = self.os_checks[distro["id"]]
             unsupported = adding and distro["type"] == "android"
+            already_installed = adding and self.installed_distro_ids is not None and distro["id"] in self.installed_distro_ids
+            inspection_failed = adding and self.installed_distro_ids is None and not unsupported
             if unsupported and checkbox.isChecked():
                 checkbox.setChecked(False)
-            checkbox.setEnabled(not unsupported)
+            if already_installed and checkbox.isChecked():
+                checkbox.setChecked(False)
+            checkbox.setEnabled(not unsupported and not already_installed and not inspection_failed)
             checkbox.setToolTip(
                 "Android requires new GPT partitions; existing partitions are preserved in additive mode."
                 if unsupported
+                else (
+                    "This system is already installed in the selected pool."
+                    if already_installed
+                    else (
+                        "Installed systems could not be inspected; target selection is disabled for safety."
+                        if inspection_failed
+                        else ""
+                    )
+                )
+            )
+        self.additive_target_status.setVisible(adding)
+        self.additive_target_status.setText(
+            self.additive_target_error
+            if adding and self.additive_target_error
+            else (
+                "Already installed systems are disabled."
+                if adding and self.installed_distro_ids is not None
                 else ""
             )
+        )
 
         selected = [name for name, checkbox in self.os_checks.items() if checkbox.isChecked()]
+        has_targets = bool(selected)
         has_android = "android_aosp" in selected
         has_linux = any(name != "android_aosp" for name in selected)
         self.android_group.setVisible(has_android)
@@ -251,21 +351,31 @@ class FreshInstallerView(QWidget):
             self.username.setEnabled(True)
             self.user_password.setEnabled(True)
             self.root_password.setEnabled(True)
-        self.mok_password.setEnabled(self.mok_enrollment_required)
-        self.mok_password_label.setEnabled(self.mok_enrollment_required)
+        self.mok_password.setEnabled(has_targets and self.mok_enrollment_required)
+        self.mok_password_label.setEnabled(has_targets and self.mok_enrollment_required)
+        self.mok_import_dir.setEnabled(has_targets)
+        self.mok_import_button.setEnabled(has_targets)
+        self.mok_backup_dir.setEnabled(has_targets)
+        self.mok_backup_button.setEnabled(has_targets)
         mok_tooltip = (
             "Set a temporary password only when this MOK needs to be enrolled on reboot."
             if self.mok_enrollment_required
             else "The selected MOK is already enrolled; no enrollment password is needed."
         )
+        if not has_targets:
+            mok_tooltip = "Select at least one system before choosing MOK options."
         self.mok_password.setToolTip(mok_tooltip)
         self.mok_password_label.setToolTip(mok_tooltip)
+        self.mok_backup_dir.setToolTip(
+            "Backs up the selected key set to a new protected subdirectory; existing backups are not overwritten."
+        )
         if adding:
             self.install_button.setText("Add Systems (Preserve Existing Partitions)")
             self.install_button.setStyleSheet("background: #166534; color: white; font-weight: bold; padding: 10px;")
         else:
             self.install_button.setText("Wipe Target Drive & Install")
             self.install_button.setStyleSheet("background: #b91c1c; color: white; font-weight: bold; padding: 10px;")
+        self.install_button.setEnabled(not adding or self.installed_distro_ids is not None)
 
     def _start_install(self) -> None:
         device = self.drive_combo.currentData()
@@ -273,6 +383,9 @@ class FreshInstallerView(QWidget):
         has_linux = any(name != "android_aosp" for name in selected)
         if not device or not selected:
             QMessageBox.warning(self, "Missing input", "Select a target disk and at least one system.")
+            return
+        if self.install_mode.currentData() == "add" and self.installed_distro_ids is None:
+            QMessageBox.warning(self, "Pool inspection failed", self.additive_target_error)
             return
         if "android_aosp" in selected and not Path(self.android_source.text().strip()).exists():
             QMessageBox.warning(self, "Invalid Android source", "Select a valid Android image directory or archive.")
@@ -309,6 +422,8 @@ class FreshInstallerView(QWidget):
             "user_password": self.user_password.text(),
             "root_password": self.root_password.text(),
             "mok_password": self.mok_password.text(),
+            "mok_import_dir": self.mok_import_dir.text().strip(),
+            "mok_backup_dir": self.mok_backup_dir.text().strip() if self.mok_backup_dir.isEnabled() else "",
             "rocm_runtime": self.rocm_runtime.isChecked(),
             "rocm_dev": self.rocm_dev.isChecked() and self.rocm_runtime.isChecked(),
             "install_ms_fonts": self.microsoft_fonts.isChecked(),

@@ -80,6 +80,49 @@ class GuiBackendTests(unittest.TestCase):
         ):
             multi_distro_installer.validate_install_config(config)
 
+    def test_installer_config_checks_imported_key_enrollment_and_backup_directory(self):
+        config = {
+            "device": "/dev/test-disk",
+            "targets": ["debian_gnome"],
+            "install_mode": "add",
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "",
+            "mok_import_dir": "/keys",
+            "mok_backup_dir": "/backups",
+        }
+        imported_mok = {"key": Path("/keys/MOK.key"), "crt": Path("/keys/MOK.crt"), "der": Path("/keys/MOK.der")}
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(multi_distro_installer, "load_mok_keyset", return_value=imported_mok),
+            patch.object(multi_distro_installer, "mok_certificate_is_enrolled", return_value=True),
+            patch.object(multi_distro_installer, "validate_mok_backup_directory", return_value=Path("/backups")),
+        ):
+            _, _, credentials, _, _, _ = multi_distro_installer.validate_install_config(config)
+
+        self.assertEqual(credentials["mok_import_dir"], "/keys")
+        self.assertEqual(credentials["mok_backup_dir"], "/backups")
+
+    def test_installer_config_requires_password_for_unenrolled_imported_key(self):
+        config = {
+            "device": "/dev/test-disk",
+            "targets": ["debian_gnome"],
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "",
+            "mok_import_dir": "/keys",
+        }
+        imported_mok = {"key": Path("/keys/MOK.key"), "crt": Path("/keys/MOK.crt"), "der": Path("/keys/MOK.der")}
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(multi_distro_installer, "load_mok_keyset", return_value=imported_mok),
+            patch.object(multi_distro_installer, "mok_certificate_is_enrolled", return_value=False),
+            self.assertRaisesRegex(ValueError, "unless its MOK is already enrolled"),
+        ):
+            multi_distro_installer.validate_install_config(config)
+
     def test_fresh_installer_config_requires_secure_target(self):
         with self.assertRaisesRegex(ValueError, "valid /dev target"):
             multi_distro_installer.validate_install_config(

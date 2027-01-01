@@ -1,6 +1,16 @@
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QHBoxLayout, QInputDialog, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from gui.worker import CommandRunner
 
@@ -24,6 +34,33 @@ class MaintenanceView(QWidget):
             ("Detect systems & sync rEFInd", ["--action", "4"]),
             ("Set up Distrobox", ["--action", "14"]),
         )
+        self.mok_import_dir: QLineEdit | None = None
+        self.mok_backup_dir: QLineEdit | None = None
+        self.mok_backup_button: QPushButton | None = None
+        if any(arguments[:2] == ["--action", "4"] for _, arguments in actions):
+            mok_form = QFormLayout()
+            import_row = QHBoxLayout()
+            mok_import_dir = QLineEdit()
+            mok_import_dir.setPlaceholderText("Directory containing MOK.key, MOK.crt, and MOK.der")
+            self.mok_import_dir = mok_import_dir
+            import_row.addWidget(mok_import_dir)
+            browse = QPushButton("Import folder...")
+            browse.clicked.connect(self._pick_mok_directory)
+            import_row.addWidget(browse)
+            mok_form.addRow("MOK for Alpine signing:", import_row)
+            backup_row = QHBoxLayout()
+            mok_backup_dir = QLineEdit()
+            mok_backup_dir.setPlaceholderText("Optional; backup destination must already exist")
+            self.mok_backup_dir = mok_backup_dir
+            backup_row.addWidget(mok_backup_dir)
+            backup_button = QPushButton("Backup folder...")
+            backup_button.clicked.connect(self._pick_mok_backup_directory)
+            self.mok_backup_button = backup_button
+            backup_row.addWidget(backup_button)
+            mok_form.addRow("Backup imported MOK:", backup_row)
+            mok_import_dir.textChanged.connect(self._update_mok_backup_state)
+            self._update_mok_backup_state()
+            layout.addLayout(mok_form)
         row = QHBoxLayout()
         for label, arguments in actions:
             button = QPushButton(label)
@@ -48,5 +85,33 @@ class MaintenanceView(QWidget):
         if accepted:
             self._run(["--action", "21", "--swap-size-gib", str(size)])
 
+    def _pick_mok_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select MOK key directory")
+        if directory and self.mok_import_dir is not None:
+            self.mok_import_dir.setText(directory)
+
+    def _pick_mok_backup_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select MOK backup directory")
+        if directory and self.mok_backup_dir is not None:
+            self.mok_backup_dir.setText(directory)
+
+    def _update_mok_backup_state(self) -> None:
+        enabled = self.mok_import_dir is not None and bool(self.mok_import_dir.text().strip())
+        if self.mok_backup_dir is not None:
+            self.mok_backup_dir.setEnabled(enabled)
+        if self.mok_backup_button is not None:
+            self.mok_backup_button.setEnabled(enabled)
+
     def _run(self, arguments: list[str]) -> None:
-        self.runner.run_script(self.script_path, arguments, elevate=True)
+        command_arguments = list(arguments)
+        if command_arguments[:2] == ["--action", "4"]:
+            import_dir = self.mok_import_dir.text().strip() if self.mok_import_dir is not None else ""
+            backup_dir = self.mok_backup_dir.text().strip() if self.mok_backup_dir is not None else ""
+            if backup_dir and not import_dir:
+                QMessageBox.warning(self, "MOK import required", "Choose an imported MOK before selecting a backup folder.")
+                return
+            if import_dir:
+                command_arguments.extend(["--mok-import-dir", import_dir])
+                if backup_dir:
+                    command_arguments.extend(["--mok-backup-dir", backup_dir])
+        self.runner.run_script(self.script_path, command_arguments, elevate=True)

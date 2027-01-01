@@ -147,6 +147,40 @@ class SwapfileMaintenanceTests(unittest.TestCase):
 
         resize.assert_called_once_with(0)
 
+    def test_maintenance_action_passes_imported_mok_to_system_sync(self):
+        mok_directory = Path("/keys")
+        with patch.object(maintenance, "discover_and_register_existing_systems") as sync:
+            self.assertTrue(
+                maintenance.run_maintenance_action(
+                    "4",
+                    "/dev/efi",
+                    "/dev/boot",
+                    "/dev/btrfs",
+                    mok_import_dir=mok_directory,
+                )
+            )
+
+        sync.assert_called_once_with("/dev/efi", "/dev/boot", "/dev/btrfs", mok_directory, None)
+
+    def test_maintenance_parser_accepts_mok_import_and_backup_for_reinstall(self):
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "multiboot_maint.py",
+                "--action",
+                "5",
+                "--mok-import-dir",
+                "/keys",
+                "--mok-backup-dir",
+                "/backups",
+            ],
+        ):
+            args = maintenance.parse_args()
+
+        self.assertEqual(args.mok_import_dir, Path("/keys"))
+        self.assertEqual(args.mok_backup_dir, Path("/backups"))
+
     def test_swap_size_parser_accepts_zero_and_rejects_negative(self):
         self.assertEqual(maintenance.non_negative_int("0"), 0)
         with self.assertRaisesRegex(maintenance.argparse.ArgumentTypeError, "must be 0 or"):
