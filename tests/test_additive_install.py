@@ -201,6 +201,9 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("static inline int pthread_rwlockattr_getkind_np", command[2])
         self.assertIn("#define PTHREAD_RWLOCK_DEFAULT_NP 0", command[2])
         self.assertIn("Could not find the Box64 pthread header for the musl rwlock workaround", command[2])
+        self.assertIn("res_query(dname, class, type, answer, anslen)", command[2])
+        self.assertIn("res_search(dname, class, type, answer, anslen)", command[2])
+        self.assertIn("Could not find both Box64 glibc resolver reserved-field copies", command[2])
         self.assertIn("PY\ncmake -S \"$src/source\"", command[2])
         self.assertIn('cmake --build "$src/build" --parallel 2', command[2])
 
@@ -229,6 +232,48 @@ class AdditiveInstallTests(unittest.TestCase):
                 patched_source,
             )
             self.assertIn("return pthread_rwlockattr_getkind_np(attr, kind);", patched_source)
+
+    def test_box64_musl_resolver_patch_uses_supported_global_apis(self):
+        with patch.object(installer, "chroot_run") as chroot_run:
+            installer._build_box64_from_source(Path("/target"))
+
+        command = chroot_run.call_args.args[1][2]
+        heredoc = "python3 - \"$src/source/src/libtools/libc_net32.c\" <<'PY'\n"
+        patch_script = command.split(heredoc, 1)[1].split("\nPY\n", 1)[0]
+        reserved_copy = (
+            "    memcpy(dst->_u._ext.__glibc_reserved, src->_u._ext.__glibc_reserved, "
+            "sizeof(dst->_u._ext.__glibc_reserved));\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = Path(temp_dir) / "libc_net32.c"
+            source_path.write_text(
+                reserved_copy * 2
+                + "    int ret = res_ninit(st);\n"
+                + "    convert_res_state_to_32(statp, st);\n"
+                + "    res_nclose(st);\n"
+                + "    convert_res_state_to_32(statp, st);\n"
+                + "    __res_iclose(st, free_addr);\n"
+                + "    convert_res_state_to_32(statp, st);\n"
+                + "    int ret = res_nquery(st, dname, class, type, answer, anslen);\n"
+                + "    convert_res_state_to_32(statp, st);\n"
+                + "    emu->libc_herr = h_errno;\n"
+                + "    return ret;\n"
+                + "    int ret = res_nsearch(st, dname, class, type, answer, anslen);\n"
+                + "    convert_res_state_to_32(statp, st);\n"
+                + "    emu->libc_herr = h_errno;\n"
+                + "    return ret;\n"
+            )
+
+            subprocess.run([sys.executable, "-c", patch_script, str(source_path)], check=True)
+
+            patched_source = source_path.read_text()
+            self.assertEqual(patched_source.count("#if defined(__GLIBC__)"), 7)
+            self.assertEqual(patched_source.count(reserved_copy), 2)
+            self.assertIn("    int ret = res_init();\n", patched_source)
+            self.assertIn("    int ret = res_query(dname, class, type, answer, anslen);\n", patched_source)
+            self.assertIn("    int ret = res_search(dname, class, type, answer, anslen);\n", patched_source)
+            self.assertIn("    (void)emu; (void)statp;\n", patched_source)
+            self.assertIn("    (void)emu; (void)statp; (void)free_addr;\n", patched_source)
 
     def test_hyperv_support_configuration_writes_graphics_modules(self):
         with tempfile.TemporaryDirectory() as temp_dir:
