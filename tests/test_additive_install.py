@@ -460,6 +460,7 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("-exec grep -l 'isnanf(' {} + | grep -q .", command[2])
         self.assertIn("static inline int pthread_rwlockattr_getkind_np", command[2])
         self.assertIn("#define PTHREAD_RWLOCK_DEFAULT_NP 0", command[2])
+        self.assertIn("Could not find Box64 allocator macros for the musl workaround", command[2])
         self.assertIn("Could not find the Box64 pthread header for the musl rwlock workaround", command[2])
         self.assertIn("res_query(dname, class, type, answer, anslen)", command[2])
         self.assertIn("res_search(dname, class, type, answer, anslen)", command[2])
@@ -468,6 +469,62 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("errno = ENOSYS;", command[2])
         self.assertIn("PY\ncmake -S \"$src/source\"", command[2])
         self.assertIn('cmake --build "$src/build" --parallel 2', command[2])
+
+    def test_box64_musl_allocator_patch_uses_standard_allocator_apis(self):
+        with patch.object(installer, "chroot_run") as chroot_run:
+            installer._build_box64_from_source(Path("/target"))
+
+        command = chroot_run.call_args.args[1][2]
+        heredoc = "python3 - \"$src/source/src/include/debug.h\" <<'PY'\n"
+        patch_script = command.split(heredoc, 1)[1].split("\nPY\n", 1)[0]
+        original = (
+            "#if defined(ANDROID) || defined(STATICBUILD)\n"
+            "#define box_malloc      malloc\n"
+            "#define box_realloc     realloc\n"
+            "#define box_calloc      calloc\n"
+            "#define box_free        free\n"
+            "#define box_memalign    memalign\n"
+            "#define box_strdup      strdup\n"
+            "#define box_realpath    realpath\n"
+            "#else\n"
+            "extern size_t (*box_malloc_usable_size)(void*);\n"
+            "extern void* __libc_malloc(size_t);\n"
+            "extern void* __libc_realloc(void*, size_t);\n"
+            "extern void* __libc_calloc(size_t, size_t);\n"
+            "extern void  __libc_free(void*);\n"
+            "extern void* __libc_memalign(size_t, size_t);\n"
+            "#define box_malloc      __libc_malloc\n"
+            "#define box_realloc     __libc_realloc\n"
+            "#define box_calloc      __libc_calloc\n"
+            "#define box_free        __libc_free\n"
+            "#define box_memalign    __libc_memalign\n"
+            "extern char* box_strdup(const char* s);\n"
+            "extern char* box_realpath(const char* path, char* ret);\n"
+            "#endif\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = Path(temp_dir) / "debug.h"
+            source_path.write_text(original)
+
+            for _ in range(2):
+                subprocess.run([sys.executable, "-c", patch_script, str(source_path)], check=True)
+
+            patched_source = source_path.read_text()
+            self.assertIn("#elif defined(__GLIBC__)\n", patched_source)
+            self.assertIn("#define box_malloc      __libc_malloc\n", patched_source)
+            self.assertIn("#define box_malloc      malloc\n", patched_source)
+            musl_branch = patched_source.split("#elif defined(__GLIBC__)\n", 1)[1].split("#else\n", 1)[1]
+            musl_branch = musl_branch.split("#endif\n", 1)[0]
+            self.assertNotIn("__libc_", musl_branch)
+            self.assertIn("extern size_t (*box_malloc_usable_size)(void*);", musl_branch)
+            for mapping in (
+                "#define box_malloc      malloc\n",
+                "#define box_realloc     realloc\n",
+                "#define box_calloc      calloc\n",
+                "#define box_free        free\n",
+                "#define box_memalign    memalign\n",
+            ):
+                self.assertIn(mapping, musl_branch)
 
     def test_box64_musl_rwlock_patch_inserts_default_kind_shim(self):
         with patch.object(installer, "chroot_run") as chroot_run:
