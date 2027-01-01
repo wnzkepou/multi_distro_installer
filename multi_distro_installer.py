@@ -16,6 +16,7 @@ import tempfile
 import time
 import zipfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from android_provisioner import AndroidInstallRequest
@@ -43,6 +44,9 @@ REFIND_CACHE_DIR = Path("/var/tmp/multiboot_installer_cache")
 MOK_DIR = CACHE_DIR / "mok"
 MOUNT_ROOT = Path("/mnt/multiboot_target")
 HOST_RESOLV_CONF = Path("/etc/resolv.conf")
+SWAP_BUDGET_PERCENT = 18
+SWAP_MINIMUM_RESERVE_BYTES = 1024**3
+GIB = 1024**3
 BTRFS_OPTS = "defaults,noatime,compress=zstd:1,space_cache=v2"
 BTRFS_NOCOW_OPTS = "defaults,noatime,nodatacow"
 EFI_SYSTEM_PARTITION_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -61,6 +65,14 @@ STARSHIP_X86_64_URL = (
 STARSHIP_X86_64_SHA256 = "354eb37cf2e7ccbaead900d07e7b2f20e3e981ad0b2e6ea1390572fc5cb1d136"
 FONT_POLICY_MICROSOFT = "microsoft"
 FONT_POLICY_ALTERNATIVES = "alternatives"
+
+
+@dataclass(frozen=True)
+class SwapBudget:
+    total_limit_bytes: int
+    per_distro_limit_bytes: int
+
+
 FEDORA_AMD_GPU_PACKAGES = (
     "amd-gpu-firmware",
     "mesa-dri-drivers",
@@ -1890,20 +1902,25 @@ def create_btrfs_subvolumes(
     *,
     additive: bool = False,
     grow_filesystem: bool = False,
-) -> int | None:
+) -> SwapBudget | None:
     top_mnt = MOUNT_ROOT / "btrfs_top"
     top_mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
-    swap_limit_bytes = None
+    swap_budget = None
     try:
         if additive:
             verify_existing_installation_pool(top_mnt)
             validate_resumable_install_targets(top_mnt, selected_distros)
-        elif any(distro["type"] != "android" for distro in selected_distros):
-            filesystem = os.statvfs(top_mnt)
-            swap_limit_bytes = filesystem.f_blocks * filesystem.f_frsize * 18 // 100
         if grow_filesystem:
             run(["btrfs", "filesystem", "resize", "max", str(top_mnt)])
+        linux_distro_ids = {
+            distro["id"] for distro in selected_distros if distro["type"] != "android"
+        }
+        if additive:
+            linux_distro_ids.update(installed_distro_ids(top_mnt))
+        if linux_distro_ids:
+            filesystem = os.statvfs(top_mnt)
+            swap_budget = calculate_swap_budget(filesystem, len(linux_distro_ids))
         ensure_shared_subvolumes(top_mnt)
         for d in selected_distros:
             if d["type"] != "android":
@@ -1911,7 +1928,28 @@ def create_btrfs_subvolumes(
     finally:
         if os.path.ismount(top_mnt):
             run(["umount", str(top_mnt)])
-    return swap_limit_bytes
+    return swap_budget
+
+
+def host_ram_size_bytes() -> int:
+    page_size = os.sysconf("SC_PAGE_SIZE")
+    page_count = os.sysconf("SC_PHYS_PAGES")
+    if page_size <= 0 or page_count <= 0:
+        raise RuntimeError("Unable to determine physical RAM size for the swap budget.")
+    return page_size * page_count
+
+
+def calculate_swap_budget(filesystem: os.statvfs_result, linux_distro_count: int) -> SwapBudget:
+    if linux_distro_count <= 0:
+        raise ValueError("Swap budget requires at least one Linux distro.")
+    total_limit_bytes = (
+        filesystem.f_blocks * filesystem.f_frsize * SWAP_BUDGET_PERCENT // 100
+    )
+    per_distro_limit_bytes = min(
+        total_limit_bytes // linux_distro_count,
+        host_ram_size_bytes(),
+    )
+    return SwapBudget(total_limit_bytes, per_distro_limit_bytes)
 
 
 def create_distro_swapfile(
@@ -1919,36 +1957,35 @@ def create_distro_swapfile(
     distro_id: str,
     size_gb: int,
     *,
-    swap_limit_bytes: int | None = None,
+    swap_budget: SwapBudget | None = None,
+    swap_distro_count: int = 1,
 ):
     swap_file = target_root / "swap" / f"swapfile_{distro_id}"
     if swap_file.exists():
         return
     filesystem = os.statvfs(swap_file.parent)
-    if swap_limit_bytes is None:
-        swap_limit_bytes = filesystem.f_blocks * filesystem.f_frsize * 18 // 100
+    if swap_budget is None:
+        swap_budget = calculate_swap_budget(filesystem, swap_distro_count)
     swap_used = 0
     for existing_swap in swap_file.parent.glob("swapfile_*"):
         if existing_swap.is_symlink() or not existing_swap.is_file():
             raise RuntimeError(f"Refusing to account for an unexpected swapfile path: {existing_swap}")
         swap_used += existing_swap.stat().st_size
     available = filesystem.f_bavail * filesystem.f_frsize
-    required = size_gb * 1024**3
-    reserve = 1024**3
-    if swap_used + required > swap_limit_bytes:
+    remaining_budget = min(
+        swap_budget.per_distro_limit_bytes,
+        swap_budget.total_limit_bytes - swap_used,
+        available - SWAP_MINIMUM_RESERVE_BYTES,
+    )
+    actual_size_gb = remaining_budget // GIB
+    if actual_size_gb < size_gb:
         print(
-            f"[WARN] Creating the {size_gb}G swapfile for {distro_id} would exceed the 18% "
-            "Btrfs swap budget; continuing without a swapfile."
+            f"[WARN] The available Btrfs/RAM swap budget for {distro_id} is below the "
+            f"{size_gb}G minimum; continuing without a swapfile."
         )
         return
-    if available < required + reserve:
-        print(
-            f"[WARN] Not enough free Btrfs space for the {size_gb}G swapfile for {distro_id}; "
-            "continuing without a swapfile."
-        )
-        return
-    print(f"Creating {size_gb}G Btrfs swapfile for {distro_id}...")
-    run(["btrfs", "filesystem", "mkswapfile", "--size", f"{size_gb}g", str(swap_file)])
+    print(f"Creating {actual_size_gb}G Btrfs swapfile for {distro_id}...")
+    run(["btrfs", "filesystem", "mkswapfile", "--size", f"{actual_size_gb}g", str(swap_file)])
 
 
 def prepare_fedora_installroot(target_root: Path):
@@ -4122,7 +4159,8 @@ def _bootstrap_distro(
     font_policy: str,
     install_rocm: bool,
     install_rocm_dev: bool,
-    swap_limit_bytes: int | None = None,
+    swap_budget: SwapBudget | None = None,
+    swap_distro_count: int = 1,
 ) -> dict:
     arch = get_arch_spec()
     sfx = arch["efi_suffix"]
@@ -4495,7 +4533,13 @@ def _bootstrap_distro(
     configure_font_substitutions(target, distro["type"], font_policy)
     chroot_run(target, ["fc-cache", "-f"])
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
-    create_distro_swapfile(target, did, distro["swap_gb"], swap_limit_bytes=swap_limit_bytes)
+    create_distro_swapfile(
+        target,
+        did,
+        distro["swap_gb"],
+        swap_budget=swap_budget,
+        swap_distro_count=swap_distro_count,
+    )
     generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_distrobox(target, distro, p_btrfs, user_cfg["username"])
 
@@ -4515,7 +4559,8 @@ def bootstrap_distro(
     install_rocm: bool,
     install_rocm_dev: bool,
     *,
-    swap_limit_bytes: int | None = None,
+    swap_budget: SwapBudget | None = None,
+    swap_distro_count: int = 1,
 ) -> dict:
     target = MOUNT_ROOT / distro["id"]
     unmount_target_mounts(target)
@@ -4530,7 +4575,8 @@ def bootstrap_distro(
             font_policy,
             install_rocm,
             install_rocm_dev,
-            swap_limit_bytes,
+            swap_budget,
+            swap_distro_count,
         )
     finally:
         unmount_target_mounts(target)
@@ -5085,7 +5131,7 @@ def main(argv: list[str] | None = None):
         print("[STEP 3/5] Creating GPT partitions and Btrfs pool")
         p_efi, p_boot, p_btrfs = create_partitions(disk)
 
-    swap_limit_bytes = create_btrfs_subvolumes(
+    swap_budget = create_btrfs_subvolumes(
         p_btrfs,
         selected_distros,
         additive=install_mode == "add",
@@ -5105,7 +5151,7 @@ def main(argv: list[str] | None = None):
             font_policy,
             install_rocm,
             install_rocm_dev,
-            swap_limit_bytes=swap_limit_bytes,
+            swap_budget=swap_budget,
         )
         boot_entries.append(entry)
 

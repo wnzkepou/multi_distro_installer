@@ -737,6 +737,7 @@ def add_or_reinstall_single_os(
 
     if mok_import_dir is None and mok_backup_dir is None:
         mok_import_dir, mok_backup_dir = installer.prompt_mok_key_paths()
+    swap_distro_count = len(installer.installed_distro_ids(POOL_MNT) | {os_id})
     mok = installer.generate_local_mok(mok_import_dir, mok_backup_dir)
     needs_mok_password = not installer.mok_certificate_is_enrolled(mok["der"])
     user_cfg = installer.prompt_user_config(include_mok_note=needs_mok_password)
@@ -761,6 +762,7 @@ def add_or_reinstall_single_os(
         font_policy,
         install_rocm,
         install_rocm_dev,
+        swap_distro_count=swap_distro_count,
     )
 
     sync_refind_kernels(p_efi, p_boot, p_btrfs)
