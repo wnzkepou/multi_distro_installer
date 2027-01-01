@@ -571,7 +571,7 @@ class AdditiveInstallTests(unittest.TestCase):
             available = installer.available_alpine_packages(Path("/target"), ("libamdhip64",))
 
         self.assertEqual(available, [])
-        self.assertIn("Skipping unavailable Alpine AMD/ROCm packages: libamdhip64", output.getvalue())
+        self.assertIn("Skipping unavailable Alpine packages: libamdhip64", output.getvalue())
         chroot_run.assert_called_once_with(
             Path("/target"),
             ["/sbin/apk", "search", "-x", "libamdhip64"],
@@ -619,6 +619,14 @@ class AdditiveInstallTests(unittest.TestCase):
             available = installer.available_alpine_packages(Path("/target"), ("mesa-vulkan-ati",))
 
         self.assertEqual(available, ["mesa-vulkan-ati"])
+
+    def test_alpine_vmware_guest_and_desktop_packages_are_selected_when_available(self):
+        with patch.object(installer, "_alpine_package_available", return_value=True):
+            available = installer.available_alpine_packages(
+                Path("/target"), installer.ALPINE_VMWARE_TOOLS_PACKAGES
+            )
+
+        self.assertEqual(available, list(installer.ALPINE_VMWARE_TOOLS_PACKAGES))
 
     def test_arm64_alpine_multiarch_builds_box64_when_apk_search_has_no_match(self):
         target = Path("/target")
@@ -991,11 +999,13 @@ class AdditiveInstallTests(unittest.TestCase):
             syslog_service = target / "etc" / "init.d" / "syslog"
             syslog_service.parent.mkdir(parents=True)
             syslog_service.touch()
+            (target / "etc" / "init.d" / "open-vm-tools").touch()
 
             with patch.object(installer, "chroot_run") as chroot_run:
                 installer.configure_alpine_openrc_services(target, distro, "dev")
 
         commands = [call.args[1] for call in chroot_run.call_args_list]
+        self.assertIn(["rc-update", "add", "open-vm-tools", "default"], commands)
         self.assertIn(["rc-update", "add", "elogind", "default"], commands)
         self.assertIn(["rc-update", "add", "seatd", "default"], commands)
         self.assertIn(["rc-update", "add", "dbus", "default"], commands)

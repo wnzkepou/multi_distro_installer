@@ -148,6 +148,11 @@ ALPINE_VIRGL_PACKAGES = (
 ALPINE_HYPERV_GPU_PACKAGES = (
     "hyperv-daemons",
 )
+ALPINE_VMWARE_TOOLS_PACKAGES = (
+    "open-vm-tools",
+    "open-vm-tools-openrc",
+    "open-vm-tools-gtk",
+)
 ALPINE_ROCM_PACKAGES = (
     "libamdhip64",
     "rocm-opencl-icd",
@@ -675,7 +680,7 @@ def available_alpine_packages(target: Path, candidates: tuple[str, ...]) -> list
         else:
             unavailable.append(package)
     if unavailable:
-        print(f"Skipping unavailable Alpine AMD/ROCm packages: {', '.join(unavailable)}")
+        print(f"Skipping unavailable Alpine packages: {', '.join(unavailable)}")
     return available
 
 
@@ -3512,6 +3517,8 @@ def configure_alpine_openrc_services(target: Path, distro: DistroConfig, usernam
         chroot_run(target, ["rc-update", "add", "elogind", "default"])
         chroot_run(target, ["rc-update", "add", "seatd", "default"])
         chroot_run(target, ["rc-update", "add", "dbus", "default"], check=False)
+    if (target / "etc" / "init.d" / "open-vm-tools").is_file():
+        chroot_run(target, ["rc-update", "add", "open-vm-tools", "default"])
 
 
 def configure_alpine_xfce_boot(target: Path) -> None:
@@ -4451,6 +4458,9 @@ def _bootstrap_distro(
             alpine_amd_gpu_packages.extend(
                 available_alpine_packages(target, ALPINE_HYPERV_GPU_PACKAGES)
             )
+            alpine_vmware_tools_packages = available_alpine_packages(
+                target, ALPINE_VMWARE_TOOLS_PACKAGES
+            )
             if install_rocm:
                 alpine_rocm_packages: tuple[str, ...] = ALPINE_ROCM_PACKAGES
                 if install_rocm_dev:
@@ -4505,6 +4515,7 @@ def _bootstrap_distro(
                     "font-croscore",
                     "font-noto",
                     *alpine_amd_gpu_packages,
+                    *alpine_vmware_tools_packages,
                     *distro.get("initial_packages", []),
                     *distro["desktop"].split(),
                 ],
