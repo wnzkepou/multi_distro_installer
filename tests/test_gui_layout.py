@@ -86,6 +86,85 @@ class GuiLayoutTests(unittest.TestCase):
         finally:
             view.close()
 
+    def test_mok_password_is_disabled_for_already_enrolled_key_in_add_mode(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+
+        from gui.views.installer_view import FreshInstallerView
+
+        app = QApplication.instance() or QApplication([])
+        runner = Mock()
+        lsblk = {
+            "blockdevices": [
+                {
+                    "name": "nvme0n1",
+                    "type": "disk",
+                    "ro": False,
+                    "size": "1T",
+                    "model": "Test disk",
+                    "mountpoints": [],
+                }
+            ]
+        }
+        with (
+            patch(
+                "gui.views.installer_view.mok_enrollment_password_required",
+                return_value=False,
+            ),
+            patch("gui.views.installer_view.discover_existing_installation_disks", return_value=["/dev/nvme0n1"]),
+            patch("multiboot_maint.discover_windows_installations", return_value=[]),
+            patch("gui.views.installer_view.subprocess.check_output", return_value=json.dumps(lsblk)),
+        ):
+            view = FreshInstallerView(runner, "/tmp/multi_distro_installer.py")
+
+        try:
+            self.assertEqual(view.install_mode.currentData(), "add")
+            self.assertFalse(view.mok_password.isEnabled())
+            self.assertFalse(view.mok_password_label.isEnabled())
+        finally:
+            view.close()
+
+    def test_mok_password_stays_enabled_when_enrollment_is_required(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+
+        from gui.views.installer_view import FreshInstallerView
+
+        app = QApplication.instance() or QApplication([])
+        runner = Mock()
+        lsblk = {
+            "blockdevices": [
+                {
+                    "name": "nvme0n1",
+                    "type": "disk",
+                    "ro": False,
+                    "size": "1T",
+                    "model": "Test disk",
+                    "mountpoints": [],
+                }
+            ]
+        }
+        with (
+            patch("gui.views.installer_view.mok_enrollment_password_required", return_value=True),
+            patch(
+                "gui.views.installer_view.discover_existing_installation_disks",
+                return_value=["/dev/nvme0n1"],
+            ),
+            patch("multiboot_maint.discover_windows_installations", return_value=[]),
+            patch(
+                "gui.views.installer_view.subprocess.check_output",
+                return_value=json.dumps(lsblk),
+            ),
+        ):
+            view = FreshInstallerView(runner, "/tmp/multi_distro_installer.py")
+
+        try:
+            self.assertEqual(view.install_mode.currentData(), "add")
+            self.assertTrue(view.mok_password.isEnabled())
+            self.assertTrue(view.mok_password_label.isEnabled())
+        finally:
+            view.close()
+
     def test_no_existing_pool_keeps_fresh_install_defaults(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication

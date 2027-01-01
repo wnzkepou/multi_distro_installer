@@ -97,6 +97,49 @@ class AdditiveInstallTests(unittest.TestCase):
             current_mok.unlink()
             self.assertFalse(installer.refind_has_matching_mok(refind_dir, current_mok))
 
+    def test_existing_local_mok_is_detected_and_cached_key_is_preferred(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache = Path(temp_dir) / "mok"
+            cache.mkdir()
+            for name in ("MOK.key", "MOK.crt", "MOK.der"):
+                (cache / name).touch()
+
+            with patch.object(installer, "MOK_DIR", cache):
+                self.assertEqual(
+                    installer.find_existing_local_mok(),
+                    {name: cache / name for name in ("MOK.key", "MOK.crt", "MOK.der")},
+                )
+
+    def test_enrolled_mok_skips_import_and_unenrolled_mok_requires_password(self):
+        mok = {"der": Path("/tmp/MOK.der")}
+        with (
+            patch.object(installer, "mok_certificate_is_enrolled", return_value=True),
+            patch.object(installer, "run") as run,
+            redirect_stdout(io.StringIO()),
+        ):
+            installer.queue_mok_enrollment_if_needed(mok, "")
+        run.assert_not_called()
+
+        with (
+            patch.object(installer, "mok_certificate_is_enrolled", return_value=False),
+            patch.object(installer, "run") as run,
+            self.assertRaisesRegex(ValueError, "password is required"),
+        ):
+            installer.queue_mok_enrollment_if_needed(mok, "")
+        run.assert_not_called()
+
+        with (
+            patch.object(installer, "mok_certificate_is_enrolled", return_value=False),
+            patch.object(installer, "run") as run,
+            redirect_stdout(io.StringIO()),
+        ):
+            installer.queue_mok_enrollment_if_needed(mok, "temporary")
+        run.assert_called_once_with(
+            ["mokutil", "--import", str(mok["der"])],
+            input_text="temporary\ntemporary\n",
+            check=False,
+        )
+
     def test_available_alpine_packages_treats_no_match_as_unavailable(self):
         output = io.StringIO()
         with (

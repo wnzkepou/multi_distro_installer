@@ -1016,8 +1016,10 @@ def validate_install_config(config: dict) -> tuple[str, list[DistroConfig], dict
             raise ValueError("Linux installs require a user password")
         if not isinstance(root_password, str) or not root_password:
             raise ValueError("Linux installs require a root password")
-    if not isinstance(mok_password, str) or not mok_password:
+    if not isinstance(mok_password, str):
         raise ValueError("Install configuration requires a MOK password")
+    if not mok_password and mok_enrollment_password_required():
+        raise ValueError("Install configuration requires a MOK password unless its MOK is already enrolled")
 
     font_policy = FONT_POLICY_MICROSOFT if config.get("install_ms_fonts") is True else FONT_POLICY_ALTERNATIVES
     install_rocm = config.get("rocm_runtime") is True
@@ -1243,21 +1245,56 @@ def validate_existing_installation_pool(p_btrfs: str, selected_distros: list[Dis
             run(["umount", str(top_mnt)])
 
 
+def find_existing_local_mok() -> dict[str, Path] | None:
+    cached = {name: MOK_DIR / name for name in ("MOK.key", "MOK.crt", "MOK.der")}
+    if all(path.is_file() for path in cached.values()):
+        return cached
+
+    live_mok = Path("/etc/secureboot-mok")
+    live = {name: live_mok / name for name in cached}
+    if all(path.is_file() for path in live.values()):
+        return live
+    return None
+
+
+def mok_certificate_is_enrolled(certificate: Path) -> bool:
+    result = subprocess.run(
+        ["mokutil", "--test-key", str(certificate)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def mok_enrollment_password_required() -> bool:
+    mok = find_existing_local_mok()
+    return mok is None or not mok_certificate_is_enrolled(mok["der"])
+
+
+def queue_mok_enrollment_if_needed(mok: dict[str, Path], password: str) -> None:
+    if mok_certificate_is_enrolled(mok["der"]):
+        print("[INFO] Selected MOK is already enrolled; no enrollment request is needed.")
+        return
+    if not password:
+        raise ValueError("A MOK enrollment password is required for an unenrolled certificate")
+    print("\n--- Queuing Local MOK for UEFI MokManager Enrollment on First Reboot ---")
+    run(["mokutil", "--import", str(mok["der"])], input_text=f"{password}\n{password}\n", check=False)
+
+
 def generate_local_mok() -> dict[str, Path]:
-    """Loads existing MOK from cache or running OS (/etc/secureboot-mok), or generates a new one."""
+    """Reuses the cached/live MOK when available, otherwise generates a new local key."""
     MOK_DIR.mkdir(parents=True, exist_ok=True)
     mok_key = MOK_DIR / "MOK.key"
     mok_crt = MOK_DIR / "MOK.crt"
     mok_der = MOK_DIR / "MOK.der"
-    live_mok = Path("/etc/secureboot-mok")
-
-    if not mok_key.exists() and (live_mok / "MOK.key").exists():
-        shutil.copy2(live_mok / "MOK.key", mok_key)
-        shutil.copy2(live_mok / "MOK.crt", mok_crt)
-        shutil.copy2(live_mok / "MOK.der", mok_der)
+    existing_mok = find_existing_local_mok()
+    if existing_mok is not None:
+        for name, destination in (("MOK.key", mok_key), ("MOK.crt", mok_crt), ("MOK.der", mok_der)):
+            if existing_mok[name] != destination:
+                shutil.copy2(existing_mok[name], destination)
         mok_key.chmod(0o600)
-
-    if not (mok_key.exists() and mok_crt.exists() and mok_der.exists()):
+    else:
         print("\n--- Generating Local Machine Owner Key (MOK) for UEFI Secure Boot ---")
         run(
             [
@@ -4410,9 +4447,8 @@ def setup_refind_and_shim(
     (refind_dir / "refind.conf").write_text("\n".join(stanzas))
 
     if Path("/sys/firmware/efi/efivars").is_dir():
-        print("\n--- Queuing Local MOK for UEFI MokManager Enrollment on First Reboot ---")
-        pw = user_cfg.get("mok_password", user_cfg["password"])
-        run(["mokutil", "--import", str(mok["der"])], input_text=f"{pw}\n{pw}\n", check=False)
+        pw = user_cfg.get("mok_password") or user_cfg.get("password", "")
+        queue_mok_enrollment_if_needed(mok, pw)
         efi_part_number = subprocess.check_output(["lsblk", "-no", "PARTN", p_efi], text=True).strip()
         run(
             [
@@ -4586,12 +4622,16 @@ def main(argv: list[str] | None = None):
         if config is None:
             font_policy = select_font_policy()
             install_rocm, install_rocm_dev = select_rocm_options()
-            user_cfg = prompt_user_config()
+            user_cfg = prompt_user_config(include_mok_note=mok_enrollment_password_required())
     else:
         if config is None:
             font_policy = FONT_POLICY_ALTERNATIVES
             install_rocm, install_rocm_dev = False, False
-            user_cfg = {"password": prompt_mok_enrollment_password()}
+            if mok_enrollment_password_required():
+                user_cfg = {"password": prompt_mok_enrollment_password()}
+            else:
+                print("[INFO] Selected MOK is already enrolled; no enrollment password is needed.")
+                user_cfg = {"password": ""}
 
     if install_mode == "add":
         print("[STEP 2/5] Inspecting existing Btrfs pool partitions")

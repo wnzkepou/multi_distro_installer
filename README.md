@@ -139,6 +139,14 @@ sudo ./multi_distro_installer.py --add-to-existing
 
 This mode supports adding Fedora, Debian, and Alpine to a supported existing Fedora or Multi-Distro Installer Btrfs pool. It detects the EFI, `/boot`, and Btrfs partitions and adds new Btrfs subvolumes without formatting or moving existing partitions. The pool can contain a Fedora installation or an installer-managed distro root such as `debian_gnome/@` or `alpine_xfce/@`. When one existing pool is detected, the console prompts with its disk as the default and defaults the installation mode to Add; the GUI selects the same disk and mode. Multiple detected pools require an explicit disk choice. The Btrfs partition is extended only when it is unmounted and directly adjacent unallocated space follows it; otherwise the existing filesystem is used as-is. Existing data and subvolumes are preserved. Fedora targets may add or update kernel files on the shared `/boot` partition. The installer adds a rEFInd menu entry while retaining installer-managed entries. Existing installed system IDs are not overwritten; recognizable incomplete installer subvolume trees can be resumed after a failed bootstrap. Android is not available in this mode because it requires new GPT partitions.
 
+#### MOK keys in additive installs
+
+The installer uses one local MOK for the shared Secure Boot components and the Linux systems it configures; it does not create a separate key for every added distro. It prefers a complete key/certificate set in `/tmp/multiboot_installer_cache/mok`; otherwise, it can reuse a complete set from the currently running OS at `/etc/secureboot-mok`. If neither source is available, it generates a new key. **It does not search the existing Btrfs pool for MOK files**, so when starting from a live environment, an existing key stored only inside an installed distro may not be selected.
+
+The selected key signs the shared rEFInd binary and Btrfs EFI driver, and is copied into each new Linux root; its certificate is stored under `EFI/refind` on the shared EFI partition. The existing rEFInd menu entries are retained. If a different key is selected or generated, the updated shared EFI components will require that certificate to be enrolled as well; existing systems' kernel signatures still require their own enrolled certificates.
+
+Before requesting enrollment, the installer checks whether the selected certificate is already enrolled. If it is, it skips the enrollment request and the GUI disables the MOK enrollment-password field. Otherwise, enter a temporary password: MokManager asks for it on reboot to confirm enrollment. If the enrollment check cannot be completed, the GUI leaves the field enabled.
+
 ### 2. WSL2 Multi-Distro Installation
 
 Run from an elevated Windows PowerShell or terminal with WSL2 and Hyper-V PowerShell tools enabled:
@@ -240,8 +248,8 @@ Log out and back in for the macOS login-shell change to take effect.
 ### 2. First-Boot Secure Boot MOK Enrollment
 
 1. Reboot into your target drive.
-2. `shim<arch>.efi` will automatically launch MokManager (blue UEFI screen).
-3. Select `Enroll MOK` → `Continue` → `Yes`, enter your password, and reboot.
+2. If the selected certificate was not already enrolled, `shim<arch>.efi` launches MokManager (blue UEFI screen).
+3. Select `Enroll MOK` → `Continue` → `Yes`, enter the temporary MOK enrollment password, and reboot. If no enrollment was queued because the certificate is already enrolled, continue booting without this step.
 4. rEFInd will boot under full UEFI Secure Boot with menu entries for all installed systems.
 
 ### 4. Maintenance, Snapper Rollbacks & Single-OS Management

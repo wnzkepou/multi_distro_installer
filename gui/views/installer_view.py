@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -28,7 +29,10 @@ from PyQt6.QtWidgets import (
 
 from gui.worker import CommandRunner
 from multiboot_common import DISTROS
-from multi_distro_installer import discover_existing_installation_disks
+from multi_distro_installer import (
+    discover_existing_installation_disks,
+    mok_enrollment_password_required,
+)
 
 
 class FreshInstallerView(QWidget):
@@ -37,8 +41,18 @@ class FreshInstallerView(QWidget):
         self.runner = runner
         self.script_path = script_path
         self.os_checks: dict[str, QCheckBox] = {}
+        self.mok_enrollment_required = self._mok_enrollment_password_required()
         self._build_ui()
         self.refresh_drives()
+        self._update_dynamic_sections()
+
+    @staticmethod
+    def _mok_enrollment_password_required() -> bool:
+        try:
+            return mok_enrollment_password_required()
+        except OSError as exc:
+            print(f"Warning: Could not determine whether the local MOK is enrolled: {exc}")
+            return True
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -116,10 +130,11 @@ class FreshInstallerView(QWidget):
         self.root_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.mok_password = QLineEdit()
         self.mok_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.mok_password_label = QLabel("MOK enrollment password:")
         credentials.addRow("Linux username:", self.username)
         credentials.addRow("User password:", self.user_password)
         credentials.addRow("Root password:", self.root_password)
-        credentials.addRow("MOK password:", self.mok_password)
+        credentials.addRow(self.mok_password_label, self.mok_password)
         layout.addWidget(self.credentials_group)
 
         self.install_button = QPushButton("Wipe Target Drive & Install")
@@ -236,6 +251,15 @@ class FreshInstallerView(QWidget):
             self.username.setEnabled(True)
             self.user_password.setEnabled(True)
             self.root_password.setEnabled(True)
+        self.mok_password.setEnabled(self.mok_enrollment_required)
+        self.mok_password_label.setEnabled(self.mok_enrollment_required)
+        mok_tooltip = (
+            "Set a temporary password only when this MOK needs to be enrolled on reboot."
+            if self.mok_enrollment_required
+            else "The selected MOK is already enrolled; no enrollment password is needed."
+        )
+        self.mok_password.setToolTip(mok_tooltip)
+        self.mok_password_label.setToolTip(mok_tooltip)
         if adding:
             self.install_button.setText("Add Systems (Preserve Existing Partitions)")
             self.install_button.setStyleSheet("background: #166534; color: white; font-weight: bold; padding: 10px;")
@@ -253,7 +277,7 @@ class FreshInstallerView(QWidget):
         if "android_aosp" in selected and not Path(self.android_source.text().strip()).exists():
             QMessageBox.warning(self, "Invalid Android source", "Select a valid Android image directory or archive.")
             return
-        if not self.mok_password.text() or (
+        if (self.mok_enrollment_required and not self.mok_password.text()) or (
             has_linux and (not self.username.text() or not self.user_password.text() or not self.root_password.text())
         ):
             QMessageBox.warning(self, "Missing credentials", "Fill in all required password fields.")

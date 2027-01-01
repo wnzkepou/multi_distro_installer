@@ -37,6 +37,49 @@ class GuiBackendTests(unittest.TestCase):
         self.assertTrue(rocm)
         self.assertTrue(rocm_dev)
 
+    def test_installer_config_allows_empty_mok_password_for_enrolled_key(self):
+        config = {
+            "device": "/dev/test-disk",
+            "targets": ["debian_gnome"],
+            "install_mode": "add",
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "",
+        }
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(
+                multi_distro_installer,
+                "mok_enrollment_password_required",
+                return_value=False,
+            ),
+        ):
+            _, _, credentials, _, _, _ = multi_distro_installer.validate_install_config(config)
+
+        self.assertEqual(credentials["mok_password"], "")
+
+    def test_installer_config_requires_mok_password_for_unenrolled_key(self):
+        config = {
+            "device": "/dev/test-disk",
+            "targets": ["debian_gnome"],
+            "install_mode": "add",
+            "username": "dev",
+            "user_password": "user",
+            "root_password": "root",
+            "mok_password": "",
+        }
+        with (
+            patch.object(Path, "is_block_device", return_value=True),
+            patch.object(
+                multi_distro_installer,
+                "mok_enrollment_password_required",
+                return_value=True,
+            ),
+            self.assertRaisesRegex(ValueError, "unless its MOK is already enrolled"),
+        ):
+            multi_distro_installer.validate_install_config(config)
+
     def test_fresh_installer_config_requires_secure_target(self):
         with self.assertRaisesRegex(ValueError, "valid /dev target"):
             multi_distro_installer.validate_install_config(
