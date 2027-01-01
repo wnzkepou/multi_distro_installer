@@ -204,6 +204,8 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("res_query(dname, class, type, answer, anslen)", command[2])
         self.assertIn("res_search(dname, class, type, answer, anslen)", command[2])
         self.assertIn("Could not find both Box64 glibc resolver reserved-field copies", command[2])
+        self.assertIn("Could not find Box64 getaddrinfo_a wrapper for the musl workaround", command[2])
+        self.assertIn("errno = ENOSYS;", command[2])
         self.assertIn("PY\ncmake -S \"$src/source\"", command[2])
         self.assertIn('cmake --build "$src/build" --parallel 2', command[2])
 
@@ -274,6 +276,42 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn("    int ret = res_search(dname, class, type, answer, anslen);\n", patched_source)
             self.assertIn("    (void)emu; (void)statp;\n", patched_source)
             self.assertIn("    (void)emu; (void)statp; (void)free_addr;\n", patched_source)
+
+    def test_box64_musl_async_resolver_patch_returns_unsupported_error(self):
+        with patch.object(installer, "chroot_run") as chroot_run:
+            installer._build_box64_from_source(Path("/target"))
+
+        command = chroot_run.call_args.args[1][2]
+        heredoc = "python3 - \"$src/source/src/wrapped/wrappedlibc.c\" <<'PY'\n"
+        patch_script = command.split(heredoc, 1)[1].split("\nPY\n", 1)[0]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = Path(temp_dir) / "wrappedlibc.c"
+            source_path.write_text(
+                "#ifndef ANDROID\n"
+                "EXPORT int my_getaddrinfo_a(x64emu_t* emu, int mode, void* list, int nitems, struct sigevent* sevp)\n"
+                "{\n"
+                "    struct sigevent sevent;\n"
+                "    return getaddrinfo_a(mode, list, nitems, sevp ? &sevent : NULL);\n"
+                "}\n"
+                "#endif\n"
+            )
+
+            subprocess.run([sys.executable, "-c", patch_script, str(source_path)], check=True)
+
+            patched_source = source_path.read_text()
+            self.assertIn("#if defined(__GLIBC__)\n", patched_source)
+            self.assertIn(
+                "    return getaddrinfo_a(mode, list, nitems, sevp ? &sevent : NULL);\n",
+                patched_source,
+            )
+            self.assertIn(
+                "#else\n"
+                "    (void)emu; (void)mode; (void)list; (void)nitems; (void)sevp;\n"
+                "    errno = ENOSYS;\n"
+                "    return EAI_SYSTEM;\n"
+                "#endif\n",
+                patched_source,
+            )
 
     def test_hyperv_support_configuration_writes_graphics_modules(self):
         with tempfile.TemporaryDirectory() as temp_dir:
