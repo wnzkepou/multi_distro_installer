@@ -1067,6 +1067,36 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertFalse((target / "home" / "dev" / ".zprofile").exists())
             self.assertFalse((target / "usr" / "local" / "sbin" / "alpine-sway-autologin").exists())
 
+    def test_alpine_xfce_terminal_uses_dejavu_font_for_starship_glyphs(self):
+        distro = installer.DISTROS["5"]
+        self.assertIn("font-dejavu", distro["initial_packages"])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            terminalrc = (
+                target / "home" / "dev" / ".config" / "xfce4" / "terminal" / "terminalrc"
+            )
+            terminalrc.parent.mkdir(parents=True)
+            terminalrc.write_text(
+                "[Configuration]\n"
+                "FontUseSystem=TRUE\n"
+                "FontName=Monospace 10\n"
+                "MiscMenubarDefault=FALSE\n"
+                "[Other]\n"
+                "FontName=untouched\n"
+            )
+
+            with patch.object(installer.os, "chown") as chown:
+                installer.configure_alpine_xfce_terminal_font(target, "dev", 1000, 1000)
+                installer.configure_alpine_xfce_terminal_font(target, "dev", 1000, 1000)
+
+            lines = terminalrc.read_text().splitlines()
+            self.assertEqual(lines.count("FontUseSystem=FALSE"), 1)
+            self.assertEqual(lines.count("FontName=DejaVu Sans Mono 10"), 1)
+            self.assertIn("MiscMenubarDefault=FALSE", lines)
+            self.assertIn("[Other]\nFontName=untouched", terminalrc.read_text())
+            self.assertEqual(chown.call_count, 8)
+
     def test_alpine_xfce_openrc_enables_lightdm_and_session_dependencies(self):
         distro = installer.DISTROS["5"]
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -132,6 +132,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
             "mesa-gl",
             "mesa-egl",
             "polkit",
+            "font-dejavu",
         ],
         "dm": "lightdm",
         "dm_subvol": None,

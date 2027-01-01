@@ -3634,6 +3634,50 @@ def configure_alpine_xfce_session(target: Path, distro: DistroConfig, username: 
     dmrc.write_text("[Desktop]\nSession=xfce\n")
 
 
+def configure_alpine_xfce_terminal_font(
+    target: Path,
+    username: str,
+    uid: int,
+    gid: int,
+) -> None:
+    config_dir = target / "home" / username / ".config"
+    terminal_dir = config_dir / "xfce4" / "terminal"
+    terminal_dir.mkdir(parents=True, exist_ok=True)
+    terminalrc = terminal_dir / "terminalrc"
+    lines = terminalrc.read_text().splitlines() if terminalrc.is_file() else ["[Configuration]"]
+
+    if "[Configuration]" not in lines:
+        lines.insert(0, "[Configuration]")
+    section_start = lines.index("[Configuration]")
+    section_end = next(
+        (
+            index
+            for index in range(section_start + 1, len(lines))
+            if lines[index].startswith("[")
+        ),
+        len(lines),
+    )
+    section = lines[section_start + 1 : section_end]
+    for key, value in (("FontUseSystem", "FALSE"), ("FontName", "DejaVu Sans Mono 10")):
+        updated: list[str] = []
+        found = False
+        for line in section:
+            if line.startswith(f"{key}="):
+                if not found:
+                    updated.append(f"{key}={value}")
+                    found = True
+            else:
+                updated.append(line)
+        if not found:
+            updated.append(f"{key}={value}")
+        section = updated
+    lines = lines[: section_start + 1] + section + lines[section_end:]
+    terminalrc.write_text("\n".join(lines).rstrip() + "\n")
+    terminalrc.chmod(0o644)
+    for path in (config_dir, config_dir / "xfce4", terminal_dir, terminalrc):
+        os.chown(path, uid, gid)
+
+
 def configure_desktop_pinned_terminal(target: Path, distro: DistroConfig, username: str) -> None:
     did = distro["id"]
     home = target / "home" / username
@@ -3864,6 +3908,8 @@ def configure_post_chroot(
             )
             configure_gpu_group_access(target, uname)
             set_target_passwords(target, uname, passwd, user_cfg.get("root_password"))
+            if did == "alpine_xfce":
+                configure_alpine_xfce_terminal_font(target, uname, int(uid), int(gid))
             configure_libvirt_images_access(target, uname)
             configure_alpine_openrc_services(target, distro, uname)
             sudoers_dropin = target / "etc" / "sudoers.d" / "10-wheel"
