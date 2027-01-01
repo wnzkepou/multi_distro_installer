@@ -1041,6 +1041,7 @@ def sync_refind_kernels(
     run(["mount", p_efi, str(EFI_MNT)])
 
     refind_conf = EFI_MNT / "EFI" / "refind" / "refind.conf"
+    installer.ensure_refind_distro_icons(refind_conf.parent)
     existing_android_stanza = ""
     if refind_conf.exists():
         match = re.search(
@@ -1087,10 +1088,13 @@ def sync_refind_kernels(
         "",
     ]
     distro_names = {distro["id"]: distro["name"] for distro in installer.DISTROS.values()}
+    distro_icons = {distro["id"]: distro.get("refind_icon") for distro in installer.DISTROS.values()}
 
     for os_id in list_installed_os_folders():
         root_dir = POOL_MNT / os_id / "@"
         pretty_name = distro_names.get(os_id, os_id.replace("_", " ").title())
+        icon_name = distro_icons.get(os_id)
+        icon_lines = [f"    icon /EFI/refind/icons/{icon_name}"] if icon_name else []
 
         if os_id.startswith("fedora") and p_boot:
             if fedora_kernel_pair:
@@ -1102,6 +1106,7 @@ def sync_refind_kernels(
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
+                        *icon_lines,
                         f"    volume {partuuid_efi}",
                         f"    loader /EFI/refind/fedora/{kernel.name}",
                         f"    initrd /EFI/refind/fedora/{initrd.name}",
@@ -1122,6 +1127,7 @@ def sync_refind_kernels(
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
+                        *icon_lines,
                         f"    volume {partuuid_btrfs}",
                         f"    loader /{os_id}/@/boot/{kernels[-1].name}",
                         f"    initrd /{os_id}/@/boot/{initrds[-1].name}",
@@ -1151,6 +1157,7 @@ def sync_refind_kernels(
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
+                        *icon_lines,
                         f"    volume {partuuid_btrfs}",
                         f"    loader /{os_id}/@/boot/{kernels[-1].name}",
                         f"    initrd /{os_id}/@/boot/{initrds[-1].name}",

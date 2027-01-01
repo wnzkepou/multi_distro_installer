@@ -726,6 +726,24 @@ def locate_refind_assets() -> tuple[Path | None, Path | None]:
     return refind_bin, btrfs_drv
 
 
+def ensure_refind_distro_icons(refind_dir: Path, source_icons_dir: Path | None = None) -> None:
+    icons_dir = refind_dir / "icons"
+    icons_dir.mkdir(parents=True, exist_ok=True)
+    if source_icons_dir is not None:
+        for icon_name in ("os_debian.png", "os_fedora.png"):
+            destination = icons_dir / icon_name
+            if destination.is_file():
+                continue
+            source = source_icons_dir / icon_name
+            if not source.is_file():
+                raise FileNotFoundError(f"rEFInd distro icon is missing: {source}")
+            shutil.copy2(source, destination)
+
+    alpine_icon = icons_dir / "os_alpine.png"
+    if not alpine_icon.is_file():
+        shutil.copy2(PROJECT_ROOT / "config" / "refind" / "icons" / "os_alpine.png", alpine_icon)
+
+
 def stage_upstream_refind():
     """Downloads and extracts upstream refind-bin into /usr/share/refind if missing."""
     if REFIND_CACHE_DIR.is_symlink():
@@ -4814,6 +4832,7 @@ def setup_refind_and_shim(
     src_refind_dir = refind_bin.parent
     if (src_refind_dir / "icons").is_dir() and not (refind_dir / "icons").exists():
         shutil.copytree(src_refind_dir / "icons", refind_dir / "icons")
+    ensure_refind_distro_icons(refind_dir, src_refind_dir / "icons")
 
     drivers_dst = refind_dir / f"drivers_{sfx}"
     drivers_dst.mkdir(parents=True, exist_ok=True)
@@ -4907,9 +4926,11 @@ def setup_refind_and_shim(
         iommu_options = get_iommu_kernel_options()
         if iommu_options:
             options = f"{options} {iommu_options}"
-        stanzas.extend(
+        stanza = [f'menuentry "{d["name"]} (Secure Boot)" {{']
+        if icon_name := d.get("refind_icon"):
+            stanza.append(f"    icon /EFI/refind/icons/{icon_name}")
+        stanza.extend(
             [
-                f'menuentry "{d["name"]} (Secure Boot)" {{',
                 f"    volume {volume_id}",
                 f"    loader {kernel}",
                 f"    initrd {initrd}",
@@ -4918,6 +4939,7 @@ def setup_refind_and_shim(
                 "",
             ]
         )
+        stanzas.extend(stanza)
 
     if additive:
         existing_entries = re.findall(r"(?ms)^menuentry\b[^\n]*\n.*?^\}", existing_refind_text)
@@ -4933,6 +4955,7 @@ def setup_refind_and_shim(
             stanzas.extend(
                 [
                     'menuentry "Existing Fedora (Secure Boot)" {',
+                    "    icon /EFI/refind/icons/os_fedora.png",
                     f"    volume {efi_partuuid}",
                     f"    loader /EFI/fedora/{shim_name}",
                     "}",

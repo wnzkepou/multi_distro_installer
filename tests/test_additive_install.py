@@ -338,6 +338,10 @@ class AdditiveInstallTests(unittest.TestCase):
 
             sources = root / "sources"
             sources.mkdir()
+            source_icons = sources / "icons"
+            source_icons.mkdir()
+            (source_icons / "os_debian.png").write_bytes(b"Debian icon")
+            (source_icons / "os_fedora.png").write_bytes(b"Fedora icon")
             refind_binary = sources / "refind_x64.efi"
             btrfs_driver = sources / "btrfs_x64.efi"
             refind_binary.write_bytes(b"new rEFInd")
@@ -396,7 +400,14 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertEqual((refind_fedora / "initramfs-test.img").read_bytes(), b"old initramfs")
             self.assertEqual((refind_fedora / "fedora_gnome" / "vmlinuz-test").read_bytes(), b"new kernel")
             self.assertEqual((refind_dir / "MOK.der").read_bytes(), b"old certificate")
-            self.assertIn("Debian GNOME (Secure Boot)", (refind_dir / "refind.conf").read_text())
+            refind_conf = (refind_dir / "refind.conf").read_text()
+            self.assertIn("Debian GNOME (Secure Boot)", refind_conf)
+            self.assertIn("icon /EFI/refind/icons/os_debian.png", refind_conf)
+            self.assertIn("icon /EFI/refind/icons/os_fedora.png", refind_conf)
+            self.assertEqual(
+                (refind_dir / "icons" / "os_alpine.png").read_bytes(),
+                (installer.PROJECT_ROOT / "config" / "refind" / "icons" / "os_alpine.png").read_bytes(),
+            )
             self.assertFalse(any(command.args[0][0] == "sbsign" for command in run.call_args_list))
             sync_existing.assert_not_called()
 
@@ -2095,6 +2106,11 @@ class AdditiveInstallTests(unittest.TestCase):
     def test_refind_sync_copies_only_latest_non_rescue_fedora_kernel_pair(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
+            pool_mount = root / "pool"
+            debian_boot = pool_mount / "debian_gnome" / "@" / "boot"
+            debian_boot.mkdir(parents=True)
+            (debian_boot / "vmlinuz-6.12.2").touch()
+            (debian_boot / "initrd.img-6.12.2").touch()
             efi_mount = root / "efi"
             boot_mount = root / "boot"
             boot_mount.mkdir()
@@ -2118,9 +2134,14 @@ class AdditiveInstallTests(unittest.TestCase):
                 (fedora_efi / name).write_bytes(b"old")
 
             with (
+                patch.object(multiboot_maint, "POOL_MNT", pool_mount),
                 patch.object(multiboot_maint, "EFI_MNT", efi_mount),
                 patch.object(multiboot_maint, "BOOT_MNT", boot_mount),
-                patch.object(multiboot_maint, "list_installed_os_folders", return_value=["fedora_gnome"]),
+                patch.object(
+                    multiboot_maint,
+                    "list_installed_os_folders",
+                    return_value=["fedora_gnome", "debian_gnome"],
+                ),
                 patch.object(multiboot_maint, "build_existing_android_refind_stanza", return_value=""),
                 patch.object(multiboot_maint.subprocess, "check_output", return_value="test-uuid\n"),
                 patch.object(multiboot_maint, "run"),
@@ -2140,7 +2161,42 @@ class AdditiveInstallTests(unittest.TestCase):
             refind_conf = (efi_mount / "EFI" / "refind" / "refind.conf").read_text()
             self.assertIn("/EFI/refind/fedora/vmlinuz-6.12.2", refind_conf)
             self.assertIn("/EFI/refind/fedora/initramfs-6.12.2.img", refind_conf)
+            self.assertIn("icon /EFI/refind/icons/os_fedora.png", refind_conf)
+            self.assertIn("icon /EFI/refind/icons/os_debian.png", refind_conf)
             self.assertNotIn("rescue", refind_conf)
+
+    def test_alpine_refind_sync_uses_distro_icon(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            pool_mount = root / "pool"
+            alpine_root = pool_mount / "alpine_sway" / "@"
+            (alpine_root / "boot").mkdir(parents=True)
+            (alpine_root / "boot" / "vmlinuz-lts").touch()
+            (alpine_root / "boot" / "initramfs-lts").touch()
+            efi_mount = root / "efi"
+
+            with (
+                patch.object(multiboot_maint, "POOL_MNT", pool_mount),
+                patch.object(multiboot_maint, "EFI_MNT", efi_mount),
+                patch.object(multiboot_maint, "BOOT_MNT", root / "boot"),
+                patch.object(multiboot_maint, "list_installed_os_folders", return_value=["alpine_sway"]),
+                patch.object(multiboot_maint, "build_existing_android_refind_stanza", return_value=""),
+                patch.object(multiboot_maint.subprocess, "check_output", return_value="test-uuid\n"),
+                patch.object(multiboot_maint, "run"),
+                patch.object(multiboot_maint.installer, "chroot_env", return_value=nullcontext()),
+                patch.object(multiboot_maint, "ensure_alpine_kernel_signed", return_value=True),
+                patch.object(multiboot_maint, "ensure_alpine_kernel_update_hook"),
+            ):
+                multiboot_maint.sync_refind_kernels(
+                    "/dev/efi",
+                    "",
+                    "/dev/btrfs",
+                    windows_devices=[],
+                    external_refind=[],
+                )
+
+            refind_conf = (efi_mount / "EFI" / "refind" / "refind.conf").read_text()
+            self.assertIn("icon /EFI/refind/icons/os_alpine.png", refind_conf)
 
     def test_alpine_refind_sync_skips_secure_boot_entry_when_mok_is_unavailable(self):
         with tempfile.TemporaryDirectory() as temp_dir:

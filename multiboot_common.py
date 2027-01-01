@@ -55,6 +55,7 @@ class DistroConfig(TypedDict):
     desktop: str
     initial_packages: NotRequired[list[str]]
     software_center_packages: NotRequired[list[str]]
+    refind_icon: NotRequired[str]
     dm: str | None
     dm_subvol: str | None
     dm_mount: str | None
@@ -67,6 +68,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "name": "Fedora KDE",
         "type": "fedora",
         "desktop": "@kde-desktop-environment",
+        "refind_icon": "os_fedora.png",
         "software_center_packages": ["plasma-discover", "plasma-discover-flatpak", "plasma-discover-snap"],
         "dm": "sddm",
         "dm_subvol": "@sddm",
@@ -78,6 +80,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "name": "Fedora GNOME",
         "type": "fedora",
         "desktop": "@workstation-product-environment",
+        "refind_icon": "os_fedora.png",
         "initial_packages": ["gparted"],
         "software_center_packages": ["gnome-software"],
         "dm": "gdm",
@@ -90,6 +93,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "name": "Debian GNOME",
         "type": "debian",
         "desktop": "task-gnome-desktop",
+        "refind_icon": "os_debian.png",
         "initial_packages": ["gparted"],
         "software_center_packages": [
             "gnome-software",
@@ -106,6 +110,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "name": "Debian KDE",
         "type": "debian",
         "desktop": "task-kde-desktop",
+        "refind_icon": "os_debian.png",
         "software_center_packages": [
             "plasma-discover",
             "plasma-discover-backend-flatpak",
@@ -120,6 +125,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "id": "alpine_xfce",
         "name": "Alpine XFCE",
         "type": "alpine",
+        "refind_icon": "os_alpine.png",
         "desktop": "xfce4 xfce4-terminal lightdm lightdm-gtk-greeter",
         "initial_packages": [
             "dbus-openrc",
@@ -146,6 +152,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "id": "alpine_sway",
         "name": "Alpine Sway",
         "type": "alpine",
+        "refind_icon": "os_alpine.png",
         "desktop": "sway swaylock swayidle foot waybar wmenu seatd",
         "initial_packages": [
             "seatd-openrc",
