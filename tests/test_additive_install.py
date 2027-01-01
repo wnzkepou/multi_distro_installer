@@ -832,18 +832,18 @@ class AdditiveInstallTests(unittest.TestCase):
             profile = (target / "home" / "dev" / ".profile").read_text()
             self.assertIn('exec dbus-run-session sway', profile)
 
-    def test_alpine_xfce_configures_lightdm_autologin(self):
+    def test_alpine_xfce_configures_lightdm_session_without_autologin(self):
         distro = installer.DISTROS["5"]
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
 
-            installer.configure_alpine_xfce_autologin(target, distro, "dev")
+            installer.configure_alpine_xfce_session(target, distro, "dev")
 
             lightdm_conf = (
                 target / "etc" / "lightdm" / "lightdm.conf.d" / "10-multiboot.conf"
             ).read_text()
-            self.assertIn("autologin-user=dev", lightdm_conf)
-            self.assertIn("autologin-session=xfce", lightdm_conf)
+            self.assertIn("autologin-user=\n", lightdm_conf)
+            self.assertNotIn("autologin-session=", lightdm_conf)
             self.assertIn("user-session=xfce", lightdm_conf)
             dmrc = (target / "home" / "dev" / ".dmrc").read_text()
             self.assertIn("Session=xfce", dmrc)

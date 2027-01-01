@@ -3542,7 +3542,7 @@ def configure_alpine_sway_autologin(target: Path, distro: DistroConfig, username
         profile.write_text(existing.rstrip() + startup)
 
 
-def configure_alpine_xfce_autologin(target: Path, distro: DistroConfig, username: str) -> None:
+def configure_alpine_xfce_session(target: Path, distro: DistroConfig, username: str) -> None:
     if distro["id"] != "alpine_xfce":
         return
 
@@ -3552,8 +3552,7 @@ def configure_alpine_xfce_autologin(target: Path, distro: DistroConfig, username
     conf_dir.mkdir(parents=True, exist_ok=True)
     (conf_dir / "10-multiboot.conf").write_text(
         "[Seat:*]\n"
-        f"autologin-user={username}\n"
-        "autologin-session=xfce\n"
+        "autologin-user=\n"
         "user-session=xfce\n"
         "greeter-hide-users=false\n"
     )
@@ -3808,7 +3807,7 @@ def configure_post_chroot(
             )
             configure_alpine_amdgpu(target)
             configure_alpine_sway_autologin(target, distro, uname)
-            configure_alpine_xfce_autologin(target, distro, uname)
+            configure_alpine_xfce_session(target, distro, uname)
             if distro["id"] == "alpine_xfce":
                 configure_alpine_xfce_boot(target)
 
