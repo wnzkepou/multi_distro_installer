@@ -289,6 +289,47 @@ class GuiLayoutTests(unittest.TestCase):
         finally:
             view.close()
 
+    def test_wipe_install_button_is_green_only_when_required_inputs_are_valid(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+
+        from gui.views.installer_view import FreshInstallerView
+
+        app = QApplication.instance() or QApplication([])
+        runner = Mock()
+        lsblk = {
+            "blockdevices": [
+                {"name": "sda", "type": "disk", "ro": False, "size": "1T", "model": "Test disk"}
+            ]
+        }
+        with (
+            patch("gui.views.installer_view.mok_enrollment_password_required", return_value=True),
+            patch("gui.views.installer_view.discover_existing_installation_disks", return_value=[]),
+            patch("multiboot_maint.discover_windows_installations", return_value=[]),
+            patch("gui.views.installer_view.subprocess.check_output", return_value=json.dumps(lsblk)),
+        ):
+            view = FreshInstallerView(runner, "/tmp/multi_distro_installer.py")
+
+        try:
+            self.assertIn("#b91c1c", view.install_button.styleSheet())
+            view.os_checks["debian_gnome"].setChecked(True)
+            view.username.setText("dev")
+            view.user_password.setText("pass")
+            view.root_password.setText("root")
+            view.mok_password.setText("mok!")
+            self.assertIn("#166534", view.install_button.styleSheet())
+
+            view.user_password.setText("abc")
+            self.assertIn("#b91c1c", view.install_button.styleSheet())
+            view.user_password.setText("pass")
+            view.mok_password.setText("123")
+            self.assertIn("#b91c1c", view.install_button.styleSheet())
+            view.mok_password.setText("mok!")
+            view.username.setText("root")
+            self.assertIn("#b91c1c", view.install_button.styleSheet())
+        finally:
+            view.close()
+
     def test_no_existing_pool_keeps_fresh_install_defaults(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication

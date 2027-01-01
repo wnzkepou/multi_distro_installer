@@ -33,6 +33,7 @@ from multi_distro_installer import (
     discover_existing_installation_disks,
     discover_installed_distro_ids,
     mok_enrollment_password_required,
+    validate_mok_backup_directory,
 )
 
 
@@ -49,6 +50,15 @@ class FreshInstallerView(QWidget):
         self.refresh_drives()
         self.drive_combo.currentIndexChanged.connect(self._on_target_drive_changed)
         self.mok_import_dir.textChanged.connect(self._refresh_mok_state)
+        for field in (
+            self.android_source,
+            self.username,
+            self.user_password,
+            self.root_password,
+            self.mok_password,
+            self.mok_backup_dir,
+        ):
+            field.textChanged.connect(self._update_dynamic_sections)
         self._update_dynamic_sections()
 
     @staticmethod
@@ -300,6 +310,41 @@ class FreshInstallerView(QWidget):
             self.additive_target_error = f"Could not safely inspect installed systems: {exc}"
             print(f"Warning: {self.additive_target_error}")
 
+    def _wipe_inputs_valid(self, selected: list[str]) -> bool:
+        if not self.drive_combo.currentData() or not selected:
+            return False
+
+        has_linux = any(name != "android_aosp" for name in selected)
+        if has_linux:
+            username = self.username.text().strip()
+            if not username or username == "root" or not username.isalnum() or not username.islower():
+                return False
+            if any(len(value.strip()) <= 3 for value in (self.user_password.text(), self.root_password.text())):
+                return False
+
+        if self.mok_enrollment_required and len(self.mok_password.text().strip()) <= 3:
+            return False
+
+        import_dir = self.mok_import_dir.text().strip()
+        if import_dir and self.mok_import_dir.toolTip():
+            return False
+
+        backup_dir = self.mok_backup_dir.text().strip()
+        if backup_dir:
+            try:
+                validate_mok_backup_directory(Path(backup_dir).expanduser())
+            except (OSError, RuntimeError, ValueError):
+                return False
+
+        if "android_aosp" in selected:
+            try:
+                if not Path(self.android_source.text().strip()).exists():
+                    return False
+            except (OSError, ValueError):
+                return False
+
+        return True
+
     def _update_dynamic_sections(self) -> None:
         adding = self.install_mode.currentData() == "add"
         for distro in DISTROS.values():
@@ -374,7 +419,8 @@ class FreshInstallerView(QWidget):
             self.install_button.setStyleSheet("background: #166534; color: white; font-weight: bold; padding: 10px;")
         else:
             self.install_button.setText("Wipe Target Drive & Install")
-            self.install_button.setStyleSheet("background: #b91c1c; color: white; font-weight: bold; padding: 10px;")
+            color = "#166534" if self._wipe_inputs_valid(selected) else "#b91c1c"
+            self.install_button.setStyleSheet(f"background: {color}; color: white; font-weight: bold; padding: 10px;")
         self.install_button.setEnabled(not adding or self.installed_distro_ids is not None)
 
     def _start_install(self) -> None:
