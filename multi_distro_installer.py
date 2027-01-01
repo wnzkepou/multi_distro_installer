@@ -112,7 +112,6 @@ DEBIAN_HYPERV_GPU_PACKAGES = (
     "xserver-xorg-video-fbdev",
 )
 DEBIAN_VMWARE_TOOLS_PACKAGES = (
-    "open-vm-tools",
     "open-vm-tools-desktop",
 )
 DEBIAN_ROCM_PACKAGES = (
