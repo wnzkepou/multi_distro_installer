@@ -209,8 +209,27 @@ class AdditiveInstallTests(unittest.TestCase):
             with patch.object(installer, "MOK_DIR", cache):
                 self.assertEqual(
                     installer.find_existing_local_mok(),
-                    {name: cache / name for name in ("MOK.key", "MOK.crt", "MOK.der")},
+                    {
+                        "key": cache / "MOK.key",
+                        "crt": cache / "MOK.crt",
+                        "der": cache / "MOK.der",
+                    },
                 )
+
+    def test_mok_enrollment_check_accepts_existing_local_keyset(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache = Path(temp_dir) / "mok"
+            cache.mkdir()
+            for name in ("MOK.key", "MOK.crt", "MOK.der"):
+                (cache / name).touch()
+
+            with (
+                patch.object(installer, "MOK_DIR", cache),
+                patch.object(installer, "mok_certificate_is_enrolled", return_value=True) as enrolled,
+            ):
+                self.assertFalse(installer.mok_enrollment_password_required())
+
+        enrolled.assert_called_once_with(cache / "MOK.der")
 
     def test_imported_mok_keyset_requires_matching_certificate_and_private_key(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -1276,12 +1276,13 @@ def validate_existing_installation_pool(p_btrfs: str, selected_distros: list[Dis
 
 
 def find_existing_local_mok() -> dict[str, Path] | None:
-    cached = {name: MOK_DIR / name for name in ("MOK.key", "MOK.crt", "MOK.der")}
+    filenames = {"key": "MOK.key", "crt": "MOK.crt", "der": "MOK.der"}
+    cached = {kind: MOK_DIR / name for kind, name in filenames.items()}
     if all(path.is_file() for path in cached.values()):
         return cached
 
     live_mok = Path("/etc/secureboot-mok")
-    live = {name: live_mok / name for name in cached}
+    live = {kind: live_mok / name for kind, name in filenames.items()}
     if all(path.is_file() for path in live.values()):
         return live
     return None
@@ -1424,9 +1425,14 @@ def generate_local_mok(
     mok_der = MOK_DIR / "MOK.der"
     existing_mok = find_existing_local_mok()
     if existing_mok is not None:
-        for name, destination in (("MOK.key", mok_key), ("MOK.crt", mok_crt), ("MOK.der", mok_der)):
-            if existing_mok[name] != destination:
-                shutil.copy2(existing_mok[name], destination)
+        for name, source in (
+            ("MOK.key", existing_mok["key"]),
+            ("MOK.crt", existing_mok["crt"]),
+            ("MOK.der", existing_mok["der"]),
+        ):
+            destination = MOK_DIR / name
+            if source != destination:
+                shutil.copy2(source, destination)
         mok_key.chmod(0o600)
     else:
         print("\n--- Generating Local Machine Owner Key (MOK) for UEFI Secure Boot ---")
