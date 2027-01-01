@@ -573,6 +573,25 @@ class AdditiveInstallTests(unittest.TestCase):
                 patched_source,
             )
 
+    def test_box64_musl_strfroml_patch_uses_snprintf_fallback(self):
+        with patch.object(installer, "chroot_run") as chroot_run:
+            installer._build_box64_from_source(Path("/target"))
+
+        command = chroot_run.call_args.args[1][2]
+        heredoc = "python3 - \"$src/source/src/wrapped32/wrappedlibc.c\" <<'PY'\n"
+        patch_script = command.split(heredoc, 1)[1].split("\nPY\n", 1)[0]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_path = Path(temp_dir) / "wrappedlibc.c"
+            source_path.write_text("    return strfroml(s, n, fmt, f);\n")
+
+            for _ in range(2):
+                subprocess.run([sys.executable, "-c", patch_script, str(source_path)], check=True)
+
+            patched_source = source_path.read_text()
+            self.assertEqual(patched_source.count("#if defined(__GLIBC__)"), 1)
+            self.assertIn("    return strfroml(s, n, fmt, f);\n", patched_source)
+            self.assertIn("    return snprintf(s, n, fmt, f);\n", patched_source)
+
     def test_hyperv_support_configuration_writes_graphics_modules(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
