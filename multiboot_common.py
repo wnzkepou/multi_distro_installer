@@ -71,7 +71,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "dm": "sddm",
         "dm_subvol": "@sddm",
         "dm_mount": "/var/lib/sddm",
-        "swap_gb": 8,
+        "swap_gb": 2,
     },
     "2": {
         "id": "fedora_gnome",
@@ -83,7 +83,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "dm": "gdm",
         "dm_subvol": "@gdm",
         "dm_mount": "/var/lib/gdm",
-        "swap_gb": 8,
+        "swap_gb": 2,
     },
     "3": {
         "id": "debian_gnome",
@@ -99,7 +99,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "dm": "gdm3",
         "dm_subvol": "@gdm3",
         "dm_mount": "/var/lib/gdm3",
-        "swap_gb": 8,
+        "swap_gb": 2,
     },
     "4": {
         "id": "debian_kde",
@@ -114,7 +114,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "dm": "sddm",
         "dm_subvol": "@sddm",
         "dm_mount": "/var/lib/sddm",
-        "swap_gb": 8,
+        "swap_gb": 2,
     },
     "5": {
         "id": "alpine_xfce",
@@ -136,7 +136,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "dm": "lightdm",
         "dm_subvol": None,
         "dm_mount": None,
-        "swap_gb": 4,
+        "swap_gb": 2,
     },
     "6": {
         "id": "alpine_sway",
@@ -147,7 +147,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
         "dm": None,
         "dm_subvol": None,
         "dm_mount": None,
-        "swap_gb": 4,
+        "swap_gb": 2,
     },
     "7": {
         "id": "android_aosp",

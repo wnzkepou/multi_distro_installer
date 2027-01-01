@@ -1890,14 +1890,18 @@ def create_btrfs_subvolumes(
     *,
     additive: bool = False,
     grow_filesystem: bool = False,
-):
+) -> int | None:
     top_mnt = MOUNT_ROOT / "btrfs_top"
     top_mnt.mkdir(parents=True, exist_ok=True)
     run(["mount", "-o", "subvolid=5", p_btrfs, str(top_mnt)])
+    swap_limit_bytes = None
     try:
         if additive:
             verify_existing_installation_pool(top_mnt)
             validate_resumable_install_targets(top_mnt, selected_distros)
+        elif any(distro["type"] != "android" for distro in selected_distros):
+            filesystem = os.statvfs(top_mnt)
+            swap_limit_bytes = filesystem.f_blocks * filesystem.f_frsize * 18 // 100
         if grow_filesystem:
             run(["btrfs", "filesystem", "resize", "max", str(top_mnt)])
         ensure_shared_subvolumes(top_mnt)
@@ -1907,16 +1911,36 @@ def create_btrfs_subvolumes(
     finally:
         if os.path.ismount(top_mnt):
             run(["umount", str(top_mnt)])
+    return swap_limit_bytes
 
 
-def create_distro_swapfile(target_root: Path, distro_id: str, size_gb: int):
+def create_distro_swapfile(
+    target_root: Path,
+    distro_id: str,
+    size_gb: int,
+    *,
+    swap_limit_bytes: int | None = None,
+):
     swap_file = target_root / "swap" / f"swapfile_{distro_id}"
     if swap_file.exists():
         return
     filesystem = os.statvfs(swap_file.parent)
+    if swap_limit_bytes is None:
+        swap_limit_bytes = filesystem.f_blocks * filesystem.f_frsize * 18 // 100
+    swap_used = 0
+    for existing_swap in swap_file.parent.glob("swapfile_*"):
+        if existing_swap.is_symlink() or not existing_swap.is_file():
+            raise RuntimeError(f"Refusing to account for an unexpected swapfile path: {existing_swap}")
+        swap_used += existing_swap.stat().st_size
     available = filesystem.f_bavail * filesystem.f_frsize
     required = size_gb * 1024**3
     reserve = 1024**3
+    if swap_used + required > swap_limit_bytes:
+        print(
+            f"[WARN] Creating the {size_gb}G swapfile for {distro_id} would exceed the 18% "
+            "Btrfs swap budget; continuing without a swapfile."
+        )
+        return
     if available < required + reserve:
         print(
             f"[WARN] Not enough free Btrfs space for the {size_gb}G swapfile for {distro_id}; "
@@ -4098,6 +4122,7 @@ def _bootstrap_distro(
     font_policy: str,
     install_rocm: bool,
     install_rocm_dev: bool,
+    swap_limit_bytes: int | None = None,
 ) -> dict:
     arch = get_arch_spec()
     sfx = arch["efi_suffix"]
@@ -4470,7 +4495,7 @@ def _bootstrap_distro(
     configure_font_substitutions(target, distro["type"], font_policy)
     chroot_run(target, ["fc-cache", "-f"])
     configure_post_chroot(target, p_btrfs, distro, user_cfg, mok)
-    create_distro_swapfile(target, did, distro["swap_gb"])
+    create_distro_swapfile(target, did, distro["swap_gb"], swap_limit_bytes=swap_limit_bytes)
     generate_fstab(target, p_efi, p_boot, p_btrfs, distro)
     configure_distrobox(target, distro, p_btrfs, user_cfg["username"])
 
@@ -4489,6 +4514,8 @@ def bootstrap_distro(
     font_policy: str,
     install_rocm: bool,
     install_rocm_dev: bool,
+    *,
+    swap_limit_bytes: int | None = None,
 ) -> dict:
     target = MOUNT_ROOT / distro["id"]
     unmount_target_mounts(target)
@@ -4503,6 +4530,7 @@ def bootstrap_distro(
             font_policy,
             install_rocm,
             install_rocm_dev,
+            swap_limit_bytes,
         )
     finally:
         unmount_target_mounts(target)
@@ -5057,7 +5085,7 @@ def main(argv: list[str] | None = None):
         print("[STEP 3/5] Creating GPT partitions and Btrfs pool")
         p_efi, p_boot, p_btrfs = create_partitions(disk)
 
-    create_btrfs_subvolumes(
+    swap_limit_bytes = create_btrfs_subvolumes(
         p_btrfs,
         selected_distros,
         additive=install_mode == "add",
@@ -5068,7 +5096,16 @@ def main(argv: list[str] | None = None):
     print("[STEP 4/5] Bootstrapping selected Linux distributions")
     for distro in linux_distros:
         entry = bootstrap_distro(
-            p_efi, p_boot, p_btrfs, distro, user_cfg, mok, font_policy, install_rocm, install_rocm_dev
+            p_efi,
+            p_boot,
+            p_btrfs,
+            distro,
+            user_cfg,
+            mok,
+            font_policy,
+            install_rocm,
+            install_rocm_dev,
+            swap_limit_bytes=swap_limit_bytes,
         )
         boot_entries.append(entry)
 

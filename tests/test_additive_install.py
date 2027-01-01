@@ -58,7 +58,7 @@ class AdditiveInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
             (target / "swap").mkdir()
-            filesystem = SimpleNamespace(f_bavail=8, f_frsize=1024**3)
+            filesystem = SimpleNamespace(f_blocks=100, f_bavail=8, f_frsize=1024**3)
             with (
                 patch.object(installer.os, "statvfs", return_value=filesystem),
                 patch.object(installer, "run") as run,
@@ -73,7 +73,7 @@ class AdditiveInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
             (target / "swap").mkdir()
-            filesystem = SimpleNamespace(f_bavail=9, f_frsize=1024**3)
+            filesystem = SimpleNamespace(f_blocks=100, f_bavail=9, f_frsize=1024**3)
             with (
                 patch.object(installer.os, "statvfs", return_value=filesystem),
                 patch.object(installer, "run") as run,
@@ -83,6 +83,87 @@ class AdditiveInstallTests(unittest.TestCase):
         run.assert_called_once_with(
             ["btrfs", "filesystem", "mkswapfile", "--size", "8g", str(target / "swap" / "swapfile_debian_kde")]
         )
+
+    def test_swapfile_creation_stays_within_18_percent_of_btrfs_capacity(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            swap_dir = target / "swap"
+            swap_dir.mkdir()
+            existing_swap = swap_dir / "swapfile_fedora_kde"
+            existing_swap.touch()
+            with existing_swap.open("r+b") as swap_handle:
+                swap_handle.truncate(2 * 1024**3)
+            filesystem = SimpleNamespace(f_blocks=20, f_bavail=20, f_frsize=1024**3)
+
+            with (
+                patch.object(installer.os, "statvfs", return_value=filesystem),
+                patch.object(installer, "run") as run,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                installer.create_distro_swapfile(target, "debian_kde", 2)
+
+        run.assert_not_called()
+        self.assertIn("exceed the 18% Btrfs swap budget", output.getvalue())
+
+    def test_precomputed_fresh_install_swap_limit_is_used_for_each_distro(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            swap_dir = target / "swap"
+            swap_dir.mkdir()
+            existing_swap = swap_dir / "swapfile_fedora_kde"
+            existing_swap.touch()
+            with existing_swap.open("r+b") as swap_handle:
+                swap_handle.truncate(2 * 1024**3)
+
+            with (
+                patch.object(
+                    installer.os,
+                    "statvfs",
+                    return_value=SimpleNamespace(f_blocks=100, f_bavail=100, f_frsize=1024**3),
+                ),
+                patch.object(installer, "run") as run,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                installer.create_distro_swapfile(
+                    target,
+                    "debian_kde",
+                    2,
+                    swap_limit_bytes=3 * 1024**3,
+                )
+
+        run.assert_not_called()
+        self.assertIn("exceed the 18% Btrfs swap budget", output.getvalue())
+
+    def test_all_linux_distros_use_two_gib_fresh_install_swapfiles(self):
+        self.assertEqual(
+            {distro["swap_gb"] for distro in installer.DISTROS.values() if distro["type"] != "android"},
+            {2},
+        )
+
+    def test_fresh_btrfs_swap_limit_is_captured_before_subvolumes_are_created(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            mount_root = Path(temp_dir)
+            run_calls = []
+            statvfs_result = SimpleNamespace(f_blocks=100, f_frsize=1024**3)
+
+            def read_empty_filesystem(path):
+                self.assertEqual(path, mount_root / "btrfs_top")
+                self.assertFalse(any(args[:3] == ["btrfs", "subvolume", "create"] for args in run_calls))
+                return statvfs_result
+
+            with (
+                patch.object(installer, "MOUNT_ROOT", mount_root),
+                patch.object(installer, "run", side_effect=lambda args, **_kwargs: run_calls.append(args)),
+                patch.object(installer.os, "statvfs", side_effect=read_empty_filesystem) as statvfs,
+                patch.object(installer.os.path, "ismount", return_value=True),
+            ):
+                swap_limit = installer.create_btrfs_subvolumes(
+                    "/dev/btrfs",
+                    [installer.DISTROS["1"], installer.DISTROS["2"]],
+                )
+
+        self.assertEqual(swap_limit, 18 * 1024**3)
+        statvfs.assert_called_once_with(mount_root / "btrfs_top")
 
     def test_fstab_only_enables_a_swapfile_that_was_created(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1600,7 +1681,11 @@ class AdditiveInstallTests(unittest.TestCase):
                     )
                 )
                 stack.enter_context(
-                    patch.object(installer, "create_distro_swapfile", side_effect=lambda *_args: events.append("swap"))
+                    patch.object(
+                        installer,
+                        "create_distro_swapfile",
+                        side_effect=lambda *_args, **_kwargs: events.append("swap"),
+                    )
                 )
                 stack.enter_context(
                     patch.object(installer, "generate_fstab", side_effect=lambda *_args: events.append("fstab"))
