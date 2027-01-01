@@ -16,6 +16,27 @@ import multiboot_maint
 
 
 class AdditiveInstallTests(unittest.TestCase):
+    def test_configured_hostname_is_resolvable_from_target_hosts_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            etc_dir = target / "etc"
+            etc_dir.mkdir()
+            hosts_file = etc_dir / "hosts"
+            hosts_file.write_text(
+                "127.0.0.1 localhost\n"
+                "127.0.1.1 old-host # preserve comment\n"
+                "::1 localhost ip6-localhost\n"
+            )
+
+            installer.configure_target_hostname(target, "dev-debian-kde")
+            first_result = hosts_file.read_text()
+            installer.configure_target_hostname(target, "dev-debian-kde")
+
+            self.assertEqual((etc_dir / "hostname").read_text(), "dev-debian-kde\n")
+            self.assertEqual(hosts_file.read_text(), first_result)
+            self.assertIn("127.0.1.1 old-host dev-debian-kde # preserve comment\n", first_result)
+            self.assertEqual(first_result.count("dev-debian-kde"), 1)
+
     def test_swapfile_is_skipped_when_storage_needs_installation_reserve(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)

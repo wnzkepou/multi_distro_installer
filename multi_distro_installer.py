@@ -3659,6 +3659,31 @@ def display_manager_is_preset(target: Path) -> bool:
     return unit_name.endswith(".service") and (target / "usr" / "lib" / "systemd" / "system" / unit_name).is_file()
 
 
+def configure_target_hostname(target: Path, hostname: str) -> None:
+    etc_dir = target / "etc"
+    etc_dir.mkdir(parents=True, exist_ok=True)
+    (etc_dir / "hostname").write_text(f"{hostname}\n")
+
+    hosts_file = etc_dir / "hosts"
+    lines = hosts_file.read_text().splitlines() if hosts_file.is_file() else []
+    for line in lines:
+        fields = line.partition("#")[0].split()
+        if len(fields) > 1 and hostname in fields[1:]:
+            return
+
+    for index, line in enumerate(lines):
+        content, marker, comment = line.partition("#")
+        fields = content.split()
+        if fields and fields[0] == "127.0.1.1":
+            fields.append(hostname)
+            lines[index] = " ".join(fields) + (f" #{comment}" if marker else "")
+            break
+    else:
+        lines.append(f"127.0.1.1 {hostname}")
+
+    hosts_file.write_text("\n".join(lines).rstrip() + "\n")
+
+
 def configure_post_chroot(
     target: Path,
     p_btrfs: str,
@@ -3674,7 +3699,7 @@ def configure_post_chroot(
     gid = str(user_cfg["gid"])
     hostname = f"dev-{did.replace('_', '-')}"
     print(f"\n--- Configuring Post-Chroot User, KVM/Libvirt & Services for {distro['name']} ---")
-    (target / "etc" / "hostname").write_text(f"{hostname}\n")
+    configure_target_hostname(target, hostname)
     (target / "etc" / "timezone").write_text("UTC\n")
     localtime = target / "etc" / "localtime"
     if localtime.is_symlink() or localtime.is_file():
