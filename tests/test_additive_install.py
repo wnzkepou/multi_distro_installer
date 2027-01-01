@@ -940,12 +940,9 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("xserver-xorg-video-nouveau", installer.DEBIAN_NOUVEAU_GPU_PACKAGES)
         self.assertIn("xf86-video-nouveau", installer.ALPINE_NOUVEAU_GPU_PACKAGES)
 
-    def test_alpine_openrc_setup_uses_noninteractive_loadkmap_service(self):
+    def test_alpine_openrc_setup_enables_utf8_and_console_font(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
-            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
-            keymap.parent.mkdir(parents=True)
-            keymap.touch()
             syslog_service = target / "etc" / "init.d" / "syslog"
             syslog_service.parent.mkdir(parents=True)
             syslog_service.touch()
@@ -954,22 +951,37 @@ class AdditiveInstallTests(unittest.TestCase):
                 installer.configure_alpine_openrc_services(target, installer.DISTROS["5"], "dev")
 
             self.assertEqual(
-                (target / "etc" / "conf.d" / "loadkmap").read_text(),
-                'KEYMAP="/usr/share/bkeymaps/us/us.bmap.gz"\n',
+                (target / "etc" / "conf.d" / "loadkeys").read_text(),
+                'keymap="us"\nunicode="YES"\n',
             )
+            self.assertEqual(
+                (target / "etc" / "conf.d" / "consolefont").read_text(),
+                'consolefont="ter-v16n.psf.gz"\n',
+            )
+            consolefont_service = target / "etc" / "init.d" / "consolefont"
+            self.assertIn(
+                '/usr/sbin/setfont "/usr/share/consolefonts/${consolefont}"',
+                consolefont_service.read_text(),
+            )
+            self.assertTrue(consolefont_service.stat().st_mode & 0o111)
             commands = [call.args[1] for call in chroot_run.call_args_list]
             self.assertIn(["rc-update", "add", "syslog", "boot"], commands)
             self.assertNotIn(["/sbin/apk", "add", "busybox-openrc"], commands)
-            self.assertIn(["rc-update", "add", "loadkmap", "boot"], commands)
-            self.assertFalse(any("setup-keymap" in command or "keymaps" in command for command in commands))
+            self.assertIn(["rc-update", "del", "loadkmap", "boot"], commands)
+            self.assertIn(["rc-update", "add", "loadkeys", "boot"], commands)
+            self.assertIn(["rc-update", "add", "consolefont", "boot"], commands)
             self.assertFalse(any(command[:3] == ["rc-update", "add", "seatd"] for command in commands))
+
+    def test_alpine_desktops_install_unicode_console_font_support(self):
+        for distro_id in ("5", "6"):
+            packages = installer.DISTROS[distro_id]["initial_packages"]
+            self.assertIn("font-terminus", packages)
+            self.assertIn("kbd", packages)
+            self.assertIn("kbd-openrc", packages)
 
     def test_alpine_openrc_setup_installs_missing_syslog_service(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
-            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
-            keymap.parent.mkdir(parents=True)
-            keymap.touch()
             syslog_service = target / "etc" / "init.d" / "syslog"
 
             def install_busybox_openrc(_target, command, **_kwargs):
@@ -993,9 +1005,6 @@ class AdditiveInstallTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
-            keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
-            keymap.parent.mkdir(parents=True)
-            keymap.touch()
             syslog_service = target / "etc" / "init.d" / "syslog"
             syslog_service.parent.mkdir(parents=True)
             syslog_service.touch()
@@ -1051,8 +1060,6 @@ class AdditiveInstallTests(unittest.TestCase):
     def test_alpine_xfce_configures_lightdm_session_without_autologin(self):
         distro = installer.DISTROS["5"]
         self.assertIn("font-dejavu", distro["initial_packages"])
-        self.assertNotIn("consolefont-spleen", distro["initial_packages"])
-        self.assertNotIn("consolefont-spleen", installer.DISTROS["6"]["initial_packages"])
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
 

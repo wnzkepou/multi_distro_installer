@@ -3498,13 +3498,27 @@ def configure_alpine_openrc_services(target: Path, distro: DistroConfig, usernam
         raise FileNotFoundError(f"Alpine syslog OpenRC service is missing: {syslog_service}")
     chroot_run(target, ["rc-update", "add", "syslog", "boot"])
 
-    keymap = target / "usr" / "share" / "bkeymaps" / "us" / "us.bmap.gz"
-    if not keymap.is_file():
-        raise FileNotFoundError(f"Alpine US console keymap is missing: {keymap}")
-    loadkmap_conf = target / "etc" / "conf.d" / "loadkmap"
-    loadkmap_conf.parent.mkdir(parents=True, exist_ok=True)
-    loadkmap_conf.write_text('KEYMAP="/usr/share/bkeymaps/us/us.bmap.gz"\n')
-    chroot_run(target, ["rc-update", "add", "loadkmap", "boot"])
+    loadkeys_conf = target / "etc" / "conf.d" / "loadkeys"
+    loadkeys_conf.parent.mkdir(parents=True, exist_ok=True)
+    loadkeys_conf.write_text('keymap="us"\nunicode="YES"\n')
+    chroot_run(target, ["rc-update", "del", "loadkmap", "boot"], check=False)
+    chroot_run(target, ["rc-update", "add", "loadkeys", "boot"])
+
+    consolefont_conf = target / "etc" / "conf.d" / "consolefont"
+    consolefont_conf.write_text('consolefont="ter-v16n.psf.gz"\n')
+    consolefont_service = target / "etc" / "init.d" / "consolefont"
+    consolefont_service.write_text(
+        "#!/sbin/openrc-run\n"
+        'description="Load the configured virtual console font"\n'
+        "depend() { need localmount keymaps; }\n"
+        "start() {\n"
+        '    ebegin "Loading console font"\n'
+        '    /usr/sbin/setfont "/usr/share/consolefonts/${consolefont}"\n'
+        "    eend $?\n"
+        "}\n"
+    )
+    consolefont_service.chmod(0o755)
+    chroot_run(target, ["rc-update", "add", "consolefont", "boot"])
 
     chroot_run(target, ["rc-update", "add", "udev", "boot"], check=False)
     chroot_run(target, ["rc-update", "add", "udev-trigger", "boot"], check=False)
