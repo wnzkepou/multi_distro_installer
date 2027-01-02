@@ -508,6 +508,11 @@ class AdditiveInstallTests(unittest.TestCase):
                 patch.object(installer, "MOUNT_ROOT", mount_root),
                 patch.object(installer, "get_arch_spec", return_value={"family": "test", "efi_suffix": "x64"}),
                 patch.object(installer, "locate_refind_assets", return_value=(refind_binary, btrfs_driver)),
+                patch.object(
+                    installer,
+                    "get_iommu_kernel_options",
+                    return_value="intel_iommu=on iommu=pt",
+                ),
                 patch.object(installer.subprocess, "check_output", return_value="test-uuid\n"),
                 patch.object(installer, "run") as run,
                 patch.object(multiboot_maint, "sync_existing_systems_for_installer") as sync_existing,
@@ -549,6 +554,10 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn("Debian GNOME (Secure Boot)", refind_conf)
             self.assertIn("icon /EFI/refind/icons/os_debian.png", refind_conf)
             self.assertIn("icon /EFI/refind/icons/os_fedora.png", refind_conf)
+            debian_entry = refind_conf.split('menuentry "Debian GNOME (Secure Boot)" {', 1)[1].split("\n}", 1)[0]
+            fedora_entry = refind_conf.split('menuentry "Fedora GNOME (Secure Boot)" {', 1)[1].split("\n}", 1)[0]
+            self.assertNotIn("iommu=", debian_entry)
+            self.assertIn("iommu=pt", fedora_entry)
             self.assertEqual(
                 (refind_dir / "icons" / "os_alpine.png").read_bytes(),
                 (installer.PROJECT_ROOT / "config" / "refind" / "icons" / "os_alpine.png").read_bytes(),
@@ -2335,6 +2344,11 @@ class AdditiveInstallTests(unittest.TestCase):
                 ),
                 patch.object(multiboot_maint, "build_existing_android_refind_stanza", return_value=""),
                 patch.object(multiboot_maint.subprocess, "check_output", return_value="test-uuid\n"),
+                patch.object(
+                    multiboot_maint,
+                    "get_iommu_kernel_options",
+                    return_value="intel_iommu=on iommu=pt",
+                ),
                 patch.object(multiboot_maint, "run"),
             ):
                 multiboot_maint.sync_refind_kernels(
@@ -2354,6 +2368,10 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertIn("/EFI/refind/fedora/initramfs-6.12.2.img", refind_conf)
             self.assertIn("icon /EFI/refind/icons/os_fedora.png", refind_conf)
             self.assertIn("icon /EFI/refind/icons/os_debian.png", refind_conf)
+            debian_entry = refind_conf.split('menuentry "Debian GNOME (Secure Boot)" {', 1)[1].split("\n}", 1)[0]
+            fedora_entry = refind_conf.split('menuentry "Fedora GNOME (Secure Boot)" {', 1)[1].split("\n}", 1)[0]
+            self.assertNotIn("iommu=", debian_entry)
+            self.assertIn("iommu=pt", fedora_entry)
             self.assertNotIn("rescue", refind_conf)
 
     def test_alpine_refind_sync_uses_distro_icon(self):

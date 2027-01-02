@@ -5090,9 +5090,10 @@ def setup_refind_and_shim(
                 f"modules=sd-mod,usb-storage,btrfs rootfstype=btrfs "
                 f"console=tty1 console=ttyS0,115200n8 rw"
             )
-        iommu_options = get_iommu_kernel_options()
-        if iommu_options:
-            options = f"{options} {iommu_options}"
+        if dtype != "debian":
+            iommu_options = get_iommu_kernel_options()
+            if iommu_options:
+                options = f"{options} {iommu_options}"
         stanza = [f'menuentry "{d["name"]} (Secure Boot)" {{']
         if icon_name := d.get("refind_icon"):
             stanza.append(f"    icon /EFI/refind/icons/{icon_name}")

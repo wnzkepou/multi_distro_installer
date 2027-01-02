@@ -336,7 +336,7 @@ sudo ./win11_vm.py --iso /srv/projects/Win11.iso --pci-hostdev 0000:03:00.0
 ```
 
 - Keep the native `nvme` or other host driver enabled for normal use. Avoid permanent `vfio-pci` bindings in `modprobe.d`; use a `managed='yes'` libvirt host device or `virsh nodedev-detach`/`virsh nodedev-reattach` when manual control is preferred.
-- rEFInd-generated Fedora, Debian, and Alpine entries include `iommu=pt` and the detected CPU vendor's `intel_iommu=on` or `amd_iommu=on` option. Re-run maintenance sync action 4 after changing host IOMMU configuration or booting to a new distro.
+- rEFInd-generated Fedora and Alpine entries include `iommu=pt` and the detected CPU vendor's `intel_iommu=on` or `amd_iommu=on` option. Debian entries omit forced IOMMU options for boot compatibility; add them manually only if needed for PCI passthrough. Re-run maintenance sync action 4 after changing host IOMMU configuration or booting to a new distro.
 
 ## CI Quality & Typecheck Matrix
 

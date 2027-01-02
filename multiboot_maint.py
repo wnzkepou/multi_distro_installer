@@ -1123,9 +1123,6 @@ def sync_refind_kernels(
             initrds = sorted(boot_dir.glob("initrd.img-*"))
             if kernels and initrds:
                 linux_options = f"root=UUID={uuid_btrfs} rootflags=subvol={os_id}/@ rootfstype=btrfs rw quiet"
-                iommu_options = get_iommu_kernel_options()
-                if iommu_options:
-                    linux_options = f"{linux_options} {iommu_options}"
                 stanzas.extend(
                     [
                         f'menuentry "{pretty_name} (Secure Boot)" {{',
