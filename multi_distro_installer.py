@@ -94,10 +94,19 @@ FEDORA_VIRGL_PACKAGES = (
 FEDORA_HYPERV_GPU_PACKAGES = (
     "hyperv-daemons",
     "hyperv-tools",
-    "xorg-x11-drv-fbdev",
 )
+FEDORA_FBDEV_GPU_PACKAGES = ("xorg-x11-drv-fbdev",)
 FEDORA_ROCM_PACKAGES = ("rocm",)
 FEDORA_ROCM_DEV_PACKAGES = ("rocm-devel",)
+FEDORA_ROCM_SUPPORTED_ARCHES = frozenset({"x86_64"})
+RPMFUSION_GPG_KEY_FILES = (
+    "RPM-GPG-KEY-rpmfusion-free-fedora-2020",
+    "RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020",
+)
+ETCKEEPER_PRIVATE_KEY_PATHS = (
+    "secureboot-mok/MOK.key",
+    "pki/akmods/private/private_key.priv",
+)
 DEBIAN_AMD_GPU_PACKAGES = (
     "firmware-amd-graphics",
     "firmware-misc-nonfree",
@@ -274,6 +283,15 @@ def get_rpmfusion_release_packages() -> list[str]:
 def install_fedora_rpmfusion_repositories(target: Path, fedora_arch: str, package_urls: list[str]):
     if not package_urls:
         return
+    signing_key_dir = target / "usr" / "share" / "distribution-gpg-keys" / "rpmfusion"
+    for key_name in RPMFUSION_GPG_KEY_FILES:
+        key_path = signing_key_dir / key_name
+        if key_path.is_symlink() or not key_path.is_file():
+            raise FileNotFoundError(f"Trusted RPM Fusion signing key is missing: {key_path}")
+        chroot_run(
+            target,
+            ["rpmkeys", "--import", f"/usr/share/distribution-gpg-keys/rpmfusion/{key_name}"],
+        )
     run(
         [
             "dnf",
@@ -282,6 +300,7 @@ def install_fedora_rpmfusion_repositories(target: Path, fedora_arch: str, packag
             f"--installroot={target.as_posix()}",
             f"--forcearch={fedora_arch}",
             "--disablerepo=*",
+            "--setopt=localpkg_gpgcheck=1",
             "install",
             *package_urls,
         ]
@@ -620,14 +639,22 @@ def install_fedora_amd_gpu_support(
     install_rocm: bool,
     install_rocm_dev: bool,
 ):
-    packages = list(FEDORA_AMD_GPU_PACKAGES)
+    fedora_arch = arch["fedora_arch"]
+    packages: list[str] = list(FEDORA_AMD_GPU_PACKAGES)
     packages.extend(FEDORA_NOUVEAU_GPU_PACKAGES)
     packages.extend(FEDORA_VIRGL_PACKAGES)
     packages.extend(FEDORA_HYPERV_GPU_PACKAGES)
+    if fedora_arch == "x86_64":
+        packages.extend(FEDORA_FBDEV_GPU_PACKAGES)
+    else:
+        print(f"[INFO] Skipping Fedora fbdev driver packages for unsupported architecture {fedora_arch}.")
     if install_rocm:
-        packages.extend(FEDORA_ROCM_PACKAGES)
-        if install_rocm_dev:
-            packages.extend(FEDORA_ROCM_DEV_PACKAGES)
+        if fedora_arch in FEDORA_ROCM_SUPPORTED_ARCHES:
+            packages.extend(FEDORA_ROCM_PACKAGES)
+            if install_rocm_dev:
+                packages.extend(FEDORA_ROCM_DEV_PACKAGES)
+        else:
+            print(f"[INFO] Skipping Fedora ROCm packages for unsupported architecture {fedora_arch}.")
     print("Installing AMD/Nouveau GPU graphics packages and selected ROCm packages from Fedora repositories.")
     run(
         [
@@ -2423,6 +2450,7 @@ def configure_font_substitutions(target: Path, distro_type: str, font_policy: st
 
 def configure_etckeeper(target: Path, distro_type: str):
     chroot_run(target, ["etckeeper", "init"])
+    configure_etckeeper_secret_excludes(target)
     chroot_run(target, ["git", "-C", "/etc", "branch", "-M", "main"])
     chroot_run(target, ["etckeeper", "commit", "Initial system configuration"])
 
@@ -2432,6 +2460,97 @@ def configure_etckeeper(target: Path, distro_type: str):
         chroot_run(target, ["rc-update", "add", "crond", "default"])
     else:
         raise ValueError(f"Unsupported distribution type for etckeeper: {distro_type}")
+
+
+def configure_etckeeper_secret_excludes(target: Path) -> None:
+    etc_dir = target / "etc"
+    if etc_dir.is_symlink():
+        raise RuntimeError(f"Refusing to configure etckeeper through a symlink: {etc_dir}")
+    if not etc_dir.is_dir():
+        return
+
+    git_dir = etc_dir / ".git"
+    if git_dir.is_symlink():
+        raise RuntimeError(f"Refusing to configure etckeeper through a symlink: {git_dir}")
+
+    ignore_file = etc_dir / ".gitignore"
+    if ignore_file.is_symlink() or (ignore_file.exists() and not ignore_file.is_file()):
+        raise RuntimeError(f"Refusing to update an invalid etckeeper ignore file: {ignore_file}")
+    lines = ignore_file.read_text(encoding="utf-8").splitlines() if ignore_file.is_file() else []
+    for private_key_path in ETCKEEPER_PRIVATE_KEY_PATHS:
+        pattern = f"/{private_key_path}"
+        if pattern not in lines:
+            lines.append(pattern)
+    ignore_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    if git_dir.exists():
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(etc_dir),
+                "rm",
+                "--cached",
+                "--force",
+                "--ignore-unmatch",
+                "--",
+                *ETCKEEPER_PRIVATE_KEY_PATHS,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to remove private signing keys from etckeeper's index: "
+                f"{result.stderr.strip() or result.returncode}"
+            )
+
+
+def configure_default_locale(target: Path, distro_type: str) -> None:
+    if distro_type == "fedora":
+        config_path = target / "etc" / "locale.conf"
+        locale_line = "LANG=C.UTF-8"
+    elif distro_type == "debian":
+        config_path = target / "etc" / "default" / "locale"
+        locale_line = "LANG=C.UTF-8"
+    elif distro_type == "alpine":
+        config_path = target / "etc" / "profile.d" / "locale.sh"
+        locale_line = "export LANG=C.UTF-8"
+    else:
+        raise ValueError(f"Unsupported distribution type for locale configuration: {distro_type}")
+
+    if config_path.is_symlink():
+        raise RuntimeError(f"Refusing to replace symlinked locale configuration: {config_path}")
+    lines = config_path.read_text(encoding="utf-8").splitlines() if config_path.is_file() else []
+    lines = [line for line in lines if not re.match(r"^\s*(?:export\s+)?LANG\s*=", line)]
+    lines.append(locale_line)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def ensure_debian_grub_config(target: Path) -> bool:
+    result = chroot_run(
+        target,
+        ["grub-mkconfig", "-o", "/boot/grub/grub.cfg"],
+        check=False,
+    )
+    config_path = target / "boot" / "grub" / "grub.cfg"
+    if result.returncode != 0 or not config_path.is_file() or config_path.stat().st_size == 0:
+        print(
+            "[WARN] Debian GRUB configuration could not be generated; "
+            "the installer uses its separate rEFInd boot entries."
+        )
+        return False
+
+    check = chroot_run(target, ["grub-script-check", "/boot/grub/grub.cfg"], check=False)
+    if check.returncode != 0:
+        print(
+            "[WARN] Debian GRUB configuration failed syntax validation; "
+            "the installer uses its separate rEFInd boot entries."
+        )
+        return False
+    return True
 
 
 def configure_chrony(target: Path, distro_type: str):
@@ -2598,18 +2717,10 @@ def configure_hyperv_support(target: Path, distro_type: str) -> None:
 
     if distro_type == "fedora":
         chroot_run(target, ["dracut", "--regenerate-all", "--force"], check=False)
-        chroot_run(
-            target,
-            ["systemctl", "enable", "hv_kvp_daemon.service", "hv_vss_daemon.service", "hv_fcopy_daemon.service"],
-            check=False,
-        )
+        service_units = ("hypervkvpd.service", "hypervvssd.service", "hypervfcopyd.service")
     elif distro_type == "debian":
         chroot_run(target, ["update-initramfs", "-u", "-k", "all"], check=False)
-        chroot_run(
-            target,
-            ["systemctl", "enable", "hyperv-daemons.service", "hv-kvp-daemon.service", "hv-vss-daemon.service", "hv-fcopy-daemon.service"],
-            check=False,
-        )
+        service_units = ("hv-kvp-daemon.service", "hv-vss-daemon.service", "hv-fcopy-daemon.service")
     elif distro_type == "alpine":
         chroot_run(target, ["rc-update", "add", "modules", "boot"], check=False)
         chroot_run(
@@ -2622,6 +2733,14 @@ def configure_hyperv_support(target: Path, distro_type: str) -> None:
             ],
             check=False,
         )
+        service_units = ()
+    else:
+        raise ValueError(f"Unsupported distribution type for Hyper-V support: {distro_type}")
+
+    for service_unit in service_units:
+        result = chroot_run(target, ["systemctl", "enable", service_unit], check=False)
+        if result.returncode != 0:
+            print(f"[WARN] Could not enable optional Hyper-V service {service_unit}.")
 
 
 def configure_nouveau_support(target: Path, distro_type: str) -> None:
@@ -3202,10 +3321,7 @@ def configure_arm64_multiarch(target: Path, distro_type: str) -> bool:
             install_packages.append("box64")
         else:
             print("Box64 is unavailable for Debian arm64 in configured APT repositories; building upstream v0.4.6.")
-        chroot_run(
-            target,
-            ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *dict.fromkeys(install_packages)],
-        )
+        chroot_run(target, ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", *dict.fromkeys(install_packages)])
         if not box64_available:
             _build_box64_from_source(target)
         _build_box86_from_source(target)
@@ -3994,6 +4110,7 @@ def configure_post_chroot(
             configure_arm64_multiarch(target, dtype)
         configure_user_zsh(target, uname, int(uid), int(gid))
         configure_git(target, uname, int(uid), int(gid))
+        configure_default_locale(target, dtype)
         configure_etckeeper(target, dtype)
 
     projects_dir = target / "srv" / "projects"
@@ -4330,6 +4447,7 @@ def _bootstrap_distro(
                 "git",
                 "etckeeper",
                 "curl",
+                "distribution-gpg-keys",
                 "util-linux-user",
                 "chrony",
                 "bash-completion",
@@ -4427,6 +4545,8 @@ def _bootstrap_distro(
                 [
                     "env",
                     "DEBIAN_FRONTEND=noninteractive",
+                    "LANG=C.UTF-8",
+                    "LC_ALL=C.UTF-8",
                     "apt-get",
                     "install",
                     "-y",
@@ -4472,6 +4592,7 @@ def _bootstrap_distro(
                     *distro.get("initial_packages", []),
                 ],
             )
+            ensure_debian_grub_config(target)
             configure_amdgpu_support(target, "debian")
             configure_nouveau_support(target, "debian")
             configure_virgl_support(target)
@@ -4714,6 +4835,52 @@ def installed_pool_mok_mismatches(p_btrfs: str, mok_der: Path) -> list[str]:
         if mounted and os.path.ismount(top_mnt):
             run(["umount", str(top_mnt)])
     return mismatches
+
+
+def find_matching_efi_boot_entry(output: str, efi_partuuid: str, loader: str) -> str | None:
+    partuuid_pattern = re.compile(rf"GPT,{re.escape(efi_partuuid)}(?:,|\))", re.IGNORECASE)
+    normalized_loader = loader.replace("/", "\\").casefold()
+    for line in output.splitlines():
+        match = re.match(r"^Boot([0-9A-Fa-f]{4})\*\s", line)
+        normalized_line = line.replace("/", "\\").casefold()
+        if match and partuuid_pattern.search(line) and normalized_loader in normalized_line:
+            return match.group(1).upper()
+    return None
+
+
+def ensure_refind_efi_boot_entry(disk: str, p_efi: str, shim_name: str, label: str) -> None:
+    loader = f"\\EFI\\refind\\{shim_name}"
+    efi_partuuid = subprocess.check_output(
+        ["blkid", "-s", "PARTUUID", "-o", "value", p_efi],
+        text=True,
+    ).strip()
+    entries = subprocess.run(["efibootmgr", "-v"], capture_output=True, text=True, check=False)
+    if entries.returncode == 0:
+        existing_entry = find_matching_efi_boot_entry(entries.stdout, efi_partuuid, loader)
+        if existing_entry:
+            print(f"[INFO] Reusing existing UEFI boot entry Boot{existing_entry} for {loader}.")
+            return
+    else:
+        print("[WARN] Could not inspect UEFI boot entries; attempting to create a new rEFInd entry.")
+
+    efi_part_number = subprocess.check_output(["lsblk", "-no", "PARTN", p_efi], text=True).strip()
+    result = run(
+        [
+            "efibootmgr",
+            "--create",
+            "--disk",
+            disk,
+            "--part",
+            efi_part_number,
+            "--label",
+            label,
+            "--loader",
+            loader,
+        ],
+        check=False,
+    )
+    if result.returncode != 0:
+        print(f"[WARN] Could not create UEFI boot entry for {loader}.")
 
 
 def setup_refind_and_shim(
@@ -4968,25 +5135,15 @@ def setup_refind_and_shim(
     if Path("/sys/firmware/efi/efivars").is_dir():
         pw = user_cfg.get("mok_password") or user_cfg.get("password", "")
         queue_mok_enrollment_if_needed(mok, pw)
-        efi_part_number = subprocess.check_output(["lsblk", "-no", "PARTN", p_efi], text=True).strip()
-        run(
-            [
-                "efibootmgr",
-                "--create",
-                "--disk",
-                disk,
-                "--part",
-                efi_part_number,
-                "--label",
-                (
-                    f"Multi-Distro Secure Boot ({arch['family']})"
-                    if additive
-                    else f"rEFInd Secure Boot ({arch['family']})"
-                ),
-                "--loader",
-                f"\\EFI\\refind\\{shim_name}",
-            ],
-            check=False,
+        ensure_refind_efi_boot_entry(
+            disk,
+            p_efi,
+            shim_name,
+            (
+                f"Multi-Distro Secure Boot ({arch['family']})"
+                if additive
+                else f"rEFInd Secure Boot ({arch['family']})"
+            ),
         )
 
     if os.path.ismount(boot_mnt):

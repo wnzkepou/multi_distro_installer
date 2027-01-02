@@ -16,6 +16,151 @@ import multiboot_maint
 
 
 class AdditiveInstallTests(unittest.TestCase):
+    def test_etckeeper_excludes_private_signing_keys_without_deleting_them(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            etc_dir = Path(temp_dir) / "etc"
+            key_dir = etc_dir / "secureboot-mok"
+            etc_dir.mkdir(parents=True)
+            key_dir.mkdir()
+            key_path = key_dir / "MOK.key"
+            key_path.write_text("private key")
+            subprocess.run(["git", "-C", str(etc_dir), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(etc_dir), "add", "-f", "secureboot-mok/MOK.key"], check=True)
+
+            installer.configure_etckeeper_secret_excludes(Path(temp_dir))
+
+            self.assertTrue(key_path.is_file())
+            self.assertIn("/secureboot-mok/MOK.key", (etc_dir / ".gitignore").read_text())
+            self.assertIn("/pki/akmods/private/private_key.priv", (etc_dir / ".gitignore").read_text())
+            tracked = subprocess.run(
+                ["git", "-C", str(etc_dir), "ls-files", "--", "secureboot-mok/MOK.key"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            ignored = subprocess.run(
+                ["git", "-C", str(etc_dir), "check-ignore", "--quiet", "--", "secureboot-mok/MOK.key"],
+                check=False,
+            )
+
+        self.assertEqual(tracked.stdout, "")
+        self.assertEqual(ignored.returncode, 0)
+
+    def test_default_locale_is_c_utf8_for_each_supported_distro(self):
+        cases = (
+            ("fedora", "etc/locale.conf", "LANG=C.UTF-8"),
+            ("debian", "etc/default/locale", "LANG=C.UTF-8"),
+            ("alpine", "etc/profile.d/locale.sh", "export LANG=C.UTF-8"),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for distro_type, relative_path, expected in cases:
+                with self.subTest(distro_type=distro_type):
+                    target = Path(temp_dir) / distro_type
+                    installer.configure_default_locale(target, distro_type)
+                    self.assertEqual((target / relative_path).read_text(), f"{expected}\n")
+
+    def test_debian_grub_config_is_regenerated_and_syntax_checked(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+
+            def chroot_side_effect(_target, command, **_kwargs):
+                if command[0] == "grub-mkconfig":
+                    grub_config = target / "boot" / "grub" / "grub.cfg"
+                    grub_config.parent.mkdir(parents=True, exist_ok=True)
+                    grub_config.write_text("set timeout=5\n")
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(installer, "chroot_run", side_effect=chroot_side_effect) as chroot_run:
+                self.assertTrue(installer.ensure_debian_grub_config(target))
+
+        self.assertEqual(
+            [call.args[1] for call in chroot_run.call_args_list],
+            [
+                ["grub-mkconfig", "-o", "/boot/grub/grub.cfg"],
+                ["grub-script-check", "/boot/grub/grub.cfg"],
+            ],
+        )
+
+    def test_debian_grub_config_failure_is_reported_without_blocking_refind(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(
+                    installer,
+                    "chroot_run",
+                    return_value=subprocess.CompletedProcess([], 1),
+                ),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertFalse(installer.ensure_debian_grub_config(Path(temp_dir)))
+
+        self.assertIn("separate rEFInd boot entries", output.getvalue())
+
+    def test_fedora_gpu_support_filters_packages_by_architecture(self):
+        for fedora_arch, unavailable in (
+            ("aarch64", ("xorg-x11-drv-fbdev", "rocm", "rocm-devel")),
+            ("x86_64", ()),
+        ):
+            with self.subTest(fedora_arch=fedora_arch), patch.object(installer, "run") as run:
+                installer.install_fedora_amd_gpu_support(
+                    Path("/target"),
+                    {"fedora_arch": fedora_arch},
+                    [],
+                    install_rocm=True,
+                    install_rocm_dev=True,
+                )
+                packages = run.call_args.args[0]
+
+            for package in unavailable:
+                self.assertNotIn(package, packages)
+            if fedora_arch == "x86_64":
+                self.assertIn("xorg-x11-drv-fbdev", packages)
+                self.assertIn("rocm", packages)
+                self.assertIn("rocm-devel", packages)
+
+    def test_refind_efi_entry_matching_requires_same_partition_and_loader(self):
+        output = (
+            "Boot0005* rEFInd Secure Boot HD(1,GPT,other-guid,0x800,0x200000)/"
+            "File(\\EFI\\refind\\shimaa64.efi)\n"
+            "Boot0006* Old label HD(1,GPT,target-guid,0x800,0x200000)/"
+            "File(\\EFI\\refind\\shimaa64.efi)\n"
+            "Boot0007* rEFInd Secure Boot HD(1,GPT,target-guid,0x800,0x200000)/"
+            "File(\\EFI\\refind\\other.efi)\n"
+        )
+
+        self.assertEqual(
+            installer.find_matching_efi_boot_entry(
+                output,
+                "TARGET-GUID",
+                "/EFI/refind/shimaa64.efi",
+            ),
+            "0006",
+        )
+
+    def test_existing_refind_efi_entry_is_reused_without_creating_another(self):
+        efi_partuuid = "target-guid"
+        existing_entries = subprocess.CompletedProcess(
+            ["efibootmgr", "-v"],
+            0,
+            stdout=(
+                "Boot0006* Old label HD(1,GPT,target-guid,0x800,0x200000)/"
+                "File(\\EFI\\refind\\shimaa64.efi)\n"
+            ),
+            stderr="",
+        )
+        with (
+            patch.object(installer.subprocess, "check_output", return_value=efi_partuuid),
+            patch.object(installer.subprocess, "run", return_value=existing_entries),
+            patch.object(installer, "run") as create,
+        ):
+            installer.ensure_refind_efi_boot_entry(
+                "/dev/nvme0n1",
+                "/dev/nvme0n1p1",
+                "shimaa64.efi",
+                "rEFInd Secure Boot (arm64)",
+            )
+
+        create.assert_not_called()
+
     def test_configure_snapd_creates_classic_mount_target_and_link(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
@@ -872,7 +1017,11 @@ class AdditiveInstallTests(unittest.TestCase):
     def test_hyperv_support_configuration_writes_graphics_modules(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
-            with patch.object(installer, "chroot_run") as chroot_run:
+            with patch.object(
+                installer,
+                "chroot_run",
+                return_value=subprocess.CompletedProcess([], 0),
+            ) as chroot_run:
                 installer.configure_hyperv_support(target, "fedora")
 
             self.assertEqual(
@@ -882,9 +1031,9 @@ class AdditiveInstallTests(unittest.TestCase):
             )
             commands = [call.args[1] for call in chroot_run.call_args_list]
             self.assertIn(["dracut", "--regenerate-all", "--force"], commands)
-            self.assertTrue(
-                any(command[:3] == ["systemctl", "enable", "hv_kvp_daemon.service"] for command in commands)
-            )
+            self.assertIn(["systemctl", "enable", "hypervkvpd.service"], commands)
+            self.assertIn(["systemctl", "enable", "hypervvssd.service"], commands)
+            self.assertIn(["systemctl", "enable", "hypervfcopyd.service"], commands)
 
     def test_virgl_support_configuration_writes_virtio_gpu_settings(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1535,21 +1684,59 @@ class AdditiveInstallTests(unittest.TestCase):
 
     def test_rpmfusion_release_rpms_are_installed_without_enabling_conflicting_repos(self):
         packages = ["https://example.test/free.rpm", "https://example.test/nonfree.rpm"]
-        with patch.object(installer, "run") as run:
-            installer.install_fedora_rpmfusion_repositories(Path("/target"), "x86_64", packages)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            key_dir = target / "usr" / "share" / "distribution-gpg-keys" / "rpmfusion"
+            key_dir.mkdir(parents=True)
+            for key_name in installer.RPMFUSION_GPG_KEY_FILES:
+                (key_dir / key_name).touch()
+            with (
+                patch.object(installer, "run") as run,
+                patch.object(installer, "chroot_run") as chroot_run,
+            ):
+                installer.install_fedora_rpmfusion_repositories(target, "x86_64", packages)
 
         run.assert_called_once_with(
             [
                 "dnf",
                 "-y",
                 "--use-host-config",
-                "--installroot=/target",
+                f"--installroot={target.as_posix()}",
                 "--forcearch=x86_64",
                 "--disablerepo=*",
+                "--setopt=localpkg_gpgcheck=1",
                 "install",
                 *packages,
             ]
         )
+        self.assertEqual(
+            chroot_run.call_args_list,
+            [
+                call(
+                    target,
+                    [
+                        "rpmkeys",
+                        "--import",
+                        f"/usr/share/distribution-gpg-keys/rpmfusion/{key_name}",
+                    ],
+                )
+                for key_name in installer.RPMFUSION_GPG_KEY_FILES
+            ],
+        )
+
+    def test_rpmfusion_release_rpms_fail_if_trusted_signing_keys_are_missing(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(installer, "run") as run,
+                self.assertRaisesRegex(FileNotFoundError, "Trusted RPM Fusion signing key"),
+            ):
+                installer.install_fedora_rpmfusion_repositories(
+                    Path(temp_dir),
+                    "aarch64",
+                    ["https://example.test/free.rpm"],
+                )
+
+        run.assert_not_called()
 
     def test_missing_rpmfusion_release_aliases_are_copied_from_packaged_keys(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1804,7 +1991,9 @@ class AdditiveInstallTests(unittest.TestCase):
                     patch.object(
                         installer,
                         "chroot_run",
-                        side_effect=lambda *_args, **_kwargs: events.append("chroot"),
+                        side_effect=lambda *_args, **_kwargs: (
+                            events.append("chroot") or subprocess.CompletedProcess([], 0)
+                        ),
                     )
                 )
                 stack.enter_context(
@@ -1915,6 +2104,7 @@ class AdditiveInstallTests(unittest.TestCase):
             self.assertNotIn(package, base_dnf_command)
         self.assertIn("polkit", base_dnf_command)
         self.assertIn("polkit-pkla-compat", base_dnf_command)
+        self.assertIn("distribution-gpg-keys", base_dnf_command)
 
     def test_fedora_starship_binaries_are_verified_and_installed_atomically(self):
         archive_buffer = io.BytesIO()

@@ -1092,6 +1092,8 @@ def sync_refind_kernels(
 
     for os_id in list_installed_os_folders():
         root_dir = POOL_MNT / os_id / "@"
+        if (root_dir / "etc" / ".git").exists():
+            installer.configure_etckeeper_secret_excludes(root_dir)
         pretty_name = distro_names.get(os_id, os_id.replace("_", " ").title())
         icon_name = distro_icons.get(os_id)
         icon_lines = [f"    icon /EFI/refind/icons/{icon_name}"] if icon_name else []
