@@ -1162,6 +1162,7 @@ class AdditiveInstallTests(unittest.TestCase):
         self.assertIn("seatd-openrc", distro["initial_packages"])
         self.assertIn("elogind", distro["initial_packages"])
         self.assertIn("elogind-openrc", distro["initial_packages"])
+        self.assertIn("shadow-login", distro.get("initial_packages", []))
 
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir)
@@ -2374,6 +2375,7 @@ class AdditiveInstallTests(unittest.TestCase):
                 patch.object(multiboot_maint.subprocess, "check_output", return_value="test-uuid\n"),
                 patch.object(multiboot_maint, "run"),
                 patch.object(multiboot_maint.installer, "chroot_env", return_value=nullcontext()),
+                patch.object(multiboot_maint.installer, "chroot_run") as chroot_run,
                 patch.object(multiboot_maint, "ensure_alpine_kernel_signed", return_value=True),
                 patch.object(multiboot_maint, "ensure_alpine_kernel_update_hook"),
             ):
@@ -2385,6 +2387,7 @@ class AdditiveInstallTests(unittest.TestCase):
                     external_refind=[],
                 )
 
+            chroot_run.assert_called_once_with(alpine_root, ["/sbin/apk", "add", "shadow-login"])
             refind_conf = (efi_mount / "EFI" / "refind" / "refind.conf").read_text()
             self.assertIn("icon /EFI/refind/icons/os_alpine.png", refind_conf)
 

@@ -1144,7 +1144,10 @@ def sync_refind_kernels(
             initrds = sorted(boot_dir.glob("initramfs-lts*"))
             if kernels and initrds:
                 with installer.chroot_env(root_dir):
-                    installer.configure_alpine_xfce_boot(root_dir) if os_id == "alpine_xfce" else None
+                    if os_id == "alpine_sway":
+                        installer.chroot_run(root_dir, ["/sbin/apk", "add", "shadow-login"])
+                    elif os_id == "alpine_xfce":
+                        installer.configure_alpine_xfce_boot(root_dir)
                 if not ensure_alpine_kernel_signed(root_dir, kernels[-1], mok):
                     continue
                 ensure_alpine_kernel_update_hook(root_dir)

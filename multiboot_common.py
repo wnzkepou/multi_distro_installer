@@ -158,6 +158,7 @@ DISTROS: Final[dict[str, DistroConfig]] = {
             "seatd-openrc",
             "elogind",
             "elogind-openrc",
+            "shadow-login",
             "font-terminus",
             "kbd",
             "kbd-openrc",
